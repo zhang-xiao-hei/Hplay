@@ -323,6 +323,8 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
     private var airPlayMirrorLeft = false       // true=镜像在左
     private var mirrorClient: MirrorClient? = null
     private var videoPane: FrameLayout? = null   // 承载 CarPlay 画面(分屏时按比例)
+    /** 三协议共用的投屏悬浮球（CarPlay 这一份）。 */
+    private var castOverlayBall: com.hpplay.CastOverlayBall? = null
     private var statusRailView: com.hpplay.rail.StatusRailView? = null
 
     /** null = 还没探测过菱粉桌面；false 时禁止启用状态条。 */
@@ -1329,6 +1331,21 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
             ).apply { topMargin = dp(14); marginStart = dp(16) },
         )
         this.exitLinkButton = exitLink
+
+        // 投屏悬浮球：与 CarLife / CarLink 同一个组件、同一份配置（CarlinkOverlayPrefs）。
+        // 投屏画面出来后才显示；点开是「退出 / 切换 / 设置」，可拖到任意位置。
+        val ball = com.hpplay.CastOverlayBall(
+            this,
+            root,
+            tag = "carplay",
+            currentPalette = { palette },
+            onExit = { exitProjection() },
+            onSwitch = { switchProtocolFromBall() },
+            onSettings = { openSettingsMenu() },
+        )
+        ball.attach()
+        castOverlayBall = ball
+
         val videoOverlay = CarPlayVideoView(this).apply {
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(
@@ -7227,6 +7244,24 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         finish()
     }
 
+    /**
+     * 悬浮球「切换」：拆掉当前 CarPlay 会话并回协议选择页。
+     *
+     * 必须走 [shutdown] 而不是只 finish()：controller / sink / VPN 通道都要拆干净，
+     * 否则换到 CarLife / CarLink 后旧链路还占着端口与热点，新协议起不来。
+     */
+    private fun switchProtocolFromBall() {
+        if (shuttingDown.get()) return
+        castOverlayBall?.hideMenu()
+        appendLog("switch protocol requested from the floating ball")
+        shutdown(terminateProcess = false, reason = "user switched protocol from floating ball")
+        startActivity(
+            Intent(this, ProtocolPickerActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+        )
+        finish()
+    }
+
     private fun shutdown(terminateProcess: Boolean, reason: String) {
         if (!shuttingDown.compareAndSet(false, true)) return
         stopMicrophoneGainTest()
@@ -7426,6 +7461,8 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         // 左上角「退出」链接：连接成功后显示，让用户能主动断开投屏回到协议选择页。
         exitLinkButton?.visibility =
             if (!menuOpen && activeScreenStreamTypes.isNotEmpty()) View.VISIBLE else View.GONE
+        // 悬浮球：和退出链接同一时机出现（有画面流），打开设置面时收起。
+        castOverlayBall?.setCastReady(!menuOpen && activeScreenStreamTypes.isNotEmpty())
         val showStage = !debugLogsEnabled &&
             !menuOpen &&
             activeScreenStreamTypes.isEmpty()

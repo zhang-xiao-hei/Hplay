@@ -74,6 +74,8 @@ class CarlifeHostActivity : com.hpplay.LanguageAwareActivity() {
     private var topBarView: View? = null
     /** 左上角「退出」链接：连接成功后仍然可见（顶栏的其余部分会被隐藏）。 */
     private var exitLinkView: TextView? = null
+    /** 三协议共用的投屏悬浮球（CarLife 这一份）。 */
+    private var castOverlayBall: com.hpplay.CastOverlayBall? = null
 
     private var activeVideoHeight = 0
     private var statusRailView: StatusRailView? = null
@@ -193,6 +195,19 @@ class CarlifeHostActivity : com.hpplay.LanguageAwareActivity() {
             ).apply { topMargin = dp(14); marginStart = dp(16) },
         )
 
+        // 投屏悬浮球：与 CarPlay / CarLink 同一个组件、同一份配置，投屏画面出来后才显示。
+        val ball = com.hpplay.CastOverlayBall(
+            this,
+            root,
+            tag = "carlife",
+            currentPalette = { palette },
+            onExit = { exitProjection() },
+            onSwitch = { switchProtocol() },
+            onSettings = { openSettings() },
+        )
+        ball.attach()
+        castOverlayBall = ball
+
         // 状态条要用真实窗口尺寸（不含系统栏）排版，等第一帧布局完成后再排。
         root.post {
             layoutWithStatusRail()
@@ -235,6 +250,8 @@ class CarlifeHostActivity : com.hpplay.LanguageAwareActivity() {
                             topBarView?.visibility = View.GONE
                         }?.start()
                         exitLinkView?.visibility = View.VISIBLE
+                        // 画面上来之后才给球：之前是"点了没东西可退出"，球会误导用户。
+                        castOverlayBall?.setCastReady(true)
                     }
                 }
 
@@ -255,6 +272,7 @@ class CarlifeHostActivity : com.hpplay.LanguageAwareActivity() {
                         }
                         // 断开后退出链接没有意义（本来就没连上），藏起来。
                         exitLinkView?.visibility = View.GONE
+                        castOverlayBall?.setCastReady(false)
                         statusPill?.text = getString(R.string.carlife_disconnected)
                     }
                 }
@@ -674,6 +692,28 @@ class CarlifeHostActivity : com.hpplay.LanguageAwareActivity() {
         setOnClickListener { exitProjection() }
     }
 
+    /**
+     * 悬浮球「切换」：拆掉当前 CarLife 会话并回协议选择页换协议。
+     *
+     * 与「退出」同样要 stop 控制器（释放端口、解码器、媒体会话），否则选完新协议后
+     * 旧会话还挂着，新协议连不上。
+     */
+    private fun switchProtocol() {
+        carlifeLog("switch protocol requested from the floating ball")
+        castOverlayBall?.hideMenu()
+        controller?.stop("user switched protocol")
+        controller = null
+        releaseMediaSession()
+        startActivity(
+            android.content.Intent(this, com.hpplay.ProtocolPickerActivity::class.java)
+                .addFlags(
+                    android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                ),
+        )
+        finish()
+    }
+
     /** 断开当前投屏并回到协议选择页。 */
     private fun exitProjection() {
         carlifeLog("exit projection requested from the top-left link")
@@ -895,6 +935,8 @@ class CarlifeHostActivity : com.hpplay.LanguageAwareActivity() {
     }
 
     override fun onDestroy() {
+        castOverlayBall?.hideMenu()
+        castOverlayBall = null
         stopUsbWatchdog()
         aoaSession?.close()
         aoaSession = null
