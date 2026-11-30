@@ -16,6 +16,7 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import com.hpplay.CarlinkOverlayPrefs
+import com.hpplay.host.R
 
 /**
  * CarLink 投屏悬浮球设置。

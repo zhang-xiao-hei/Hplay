@@ -998,7 +998,7 @@ class CarlinkHostActivity : com.hpplay.LanguageAwareActivity() {
                 lp.height = size
                 ball.layoutParams = lp
             }
-            (ball.getChildAt(0) as? TextView)?.textSize =
+            ((ball as? FrameLayout)?.getChildAt(0) as? TextView)?.textSize =
                 (overlay.sanitizedSizeDp() / 3).toFloat()
         }
         val lp = ball.layoutParams as? FrameLayout.LayoutParams
