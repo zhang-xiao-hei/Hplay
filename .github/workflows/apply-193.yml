@@ -1,0 +1,71 @@
+name: Apply 193
+
+on:
+  push:
+    branches: [apply-193]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch files from CDN
+        run: |
+          set -e
+          dl() { url="$1"; out="$2"; exp="$3";
+            curl -sSL --insecure --http1.1 --retry 3 --retry-all-errors "$url" -o "$out" || \
+            wget -q --no-check-certificate -O "$out" "$url";
+            got=$(wc -c < "$out"); echo "$out -> $got (expect $exp)";
+            if [ "$got" != "$exp" ]; then echo "SIZE MISMATCH $out"; exit 1; fi; }
+          dl https://aka.doubaocdn.com/s/OnDhxW6sG3 gradle.properties 1938
+          dl https://aka.doubaocdn.com/s/IJUqPb9R5T common/src/main/java/com/hpplay/CarPlayHostActivity.kt 353717
+          dl https://aka.doubaocdn.com/s/1UrZHOdYGL carlife/src/main/java/com/hpplay/carlife/CarlifeHostActivity.kt 40752
+          grep -n "1.9.193" gradle.properties
+          grep -c "exitLinkButton" common/src/main/java/com/hpplay/CarPlayHostActivity.kt || echo "exitLinkButton removed (ok)"
+          grep -c "exitLinkView" carlife/src/main/java/com/hpplay/carlife/CarlifeHostActivity.kt || echo "exitLinkView removed (ok)"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-37.0
+            build-tools;36.0.0
+            ndk;28.2.13676358
+            cmake;3.22.1
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile check
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :common:compileReleaseKotlin :carlife:compileReleaseKotlin :carlink:compileReleaseKotlin --console=plain
+
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.name "hplay-bot"
+          git config user.email "bot@hplay.local"
+          git add -A
+          git commit -m "feat(cast): drop legacy corner exit/settings buttons, ball is the only control (1.9.193)"
+          git push origin HEAD:main
+
+      - name: Trigger release build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run build-apk.yml -R zhang-xiao-hei/Hplay --ref main -f variant=release
