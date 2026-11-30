@@ -352,7 +352,6 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
     /** Top-right "switch protocol" pill — kept only while disconnected (hidden once CarPlay is linked). */
     private var switchProtocolButton: TextView? = null
     /** Top-left "exit" link — shown once the phone is linked so the user can leave the cast screen. */
-    private var exitLinkButton: TextView? = null
     private var settingsMenu: View? = null
     private var settingsRoot: FrameLayout? = null
     private var settingsCategorySelector: ((Int) -> Unit)? = null
@@ -1304,33 +1303,6 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
             ).apply { topMargin = dp(14); marginEnd = dp(16) },
         )
         this.switchProtocolButton = switchProtocolButton
-        // 左上角「退出」链接：连接成功后出现，点击断开投屏并回到协议选择页。
-        val exitLink = TextView(this).apply {
-            text = getString(R.string.cast_exit_link)
-            setTextColor(palette.text)
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(20), dp(10), dp(20), dp(10))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(999).toFloat()
-                setColor(palette.surfaceElevated)
-                setStroke(dp(1), palette.cardBorder)
-            }
-            isClickable = true
-            isFocusable = true
-            contentDescription = getString(R.string.cast_exit_hint)
-            setOnClickListener { exitProjection() }
-            visibility = View.GONE
-        }
-        root.addView(
-            exitLink,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.START,
-            ).apply { topMargin = dp(14); marginStart = dp(16) },
-        )
-        this.exitLinkButton = exitLink
 
         // 投屏悬浮球：与 CarLife / CarLink 同一个组件、同一份配置（CarlinkOverlayPrefs）。
         // 投屏画面出来后才显示；点开是「退出 / 切换 / 设置」，可拖到任意位置。
@@ -6605,15 +6577,6 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
                 setMargins(dp(12) + left, dp(12) + top, dp(12), 0)
             }
         }
-        exitLinkButton?.let { link ->
-            link.layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.START,
-            ).apply {
-                setMargins(dp(16) + left, dp(14) + top, 0, 0)
-            }
-        }
     }
 
     private fun refreshDisplaySizeAfterLayout() {
@@ -7458,10 +7421,7 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         // 右上角「切换协议」按钮：仅未连接时显示，链接成功后隐藏（避免驾驶中误触切协议）。
         switchProtocolButton?.visibility =
             if (!menuOpen && activeScreenStreamTypes.isEmpty()) View.VISIBLE else View.GONE
-        // 左上角「退出」链接：连接成功后显示，让用户能主动断开投屏回到协议选择页。
-        exitLinkButton?.visibility =
-            if (!menuOpen && activeScreenStreamTypes.isNotEmpty()) View.VISIBLE else View.GONE
-        // 悬浮球：和退出链接同一时机出现（有画面流），打开设置面时收起。
+        // 悬浮球：有画面流时出现，是投屏中唯一常驻控件（退出 / 切换 / 设置都在它里面）。
         castOverlayBall?.setCastReady(!menuOpen && activeScreenStreamTypes.isNotEmpty())
         val showStage = !debugLogsEnabled &&
             !menuOpen &&
