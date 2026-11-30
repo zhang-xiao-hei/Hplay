@@ -1,0 +1,49 @@
+name: Diag 189
+
+on:
+  push:
+    branches: [diag-189]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-37.0
+            build-tools;36.0.0
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Compile carlink + common
+        run: |
+          set +e
+          chmod +x ./gradlew
+          ./gradlew :common:compileReleaseKotlin :carlink:compileReleaseKotlin --no-daemon > diag_full.log 2>&1
+          echo "exit=$?"
+          {
+            grep -nE "^e: |error:|FAILED|Unresolved|What went wrong|Caused by" diag_full.log | head -100
+            echo "----- tail -----"
+            tail -260 diag_full.log
+          } > diag_summary.txt
+          wc -c diag_summary.txt
+      - name: Upload summary
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create diag-189 -R zhang-xiao-hei/Hplay --title "diag-189" --notes "diag" || true
+          gh release upload diag-189 -R zhang-xiao-hei/Hplay diag_summary.txt --clobber
