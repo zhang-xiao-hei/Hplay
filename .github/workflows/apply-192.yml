@@ -1,0 +1,50 @@
+name: Apply 192
+
+on:
+  push:
+    branches: [apply-192]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch files from CDN
+        run: |
+          set -e
+          dl() { url="$1"; out="$2"; exp="$3";
+            curl -sSL --insecure --http1.1 --retry 3 --retry-all-errors "$url" -o "$out" || \
+            wget -q --no-check-certificate -O "$out" "$url";
+            got=$(wc -c < "$out"); echo "$out -> $got (expect $exp)";
+            if [ "$got" != "$exp" ]; then echo "SIZE MISMATCH $out"; exit 1; fi; }
+          dl https://aka.doubaocdn.com/s/juJSxj0V22 gradle.properties 1938
+          dl https://aka.doubaocdn.com/s/nNosiZZaz3 common/src/main/java/com/hpplay/CastOverlayBall.kt 14204
+          dl https://aka.doubaocdn.com/s/dbRoFiR1Q5 common/src/main/java/com/hpplay/CarPlayHostActivity.kt 355532
+          dl https://aka.doubaocdn.com/s/ybV4yULf3b carlife/src/main/java/com/hpplay/carlife/CarlifeHostActivity.kt 42561
+          grep -n "1.9.192" gradle.properties
+          grep -c "CastOverlayBall" common/src/main/java/com/hpplay/CarPlayHostActivity.kt carlife/src/main/java/com/hpplay/carlife/CarlifeHostActivity.kt
+
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.name "hplay-bot"
+          git config user.email "bot@hplay.local"
+          git add -A
+          git commit -m "feat(cast): shared floating ball in CarPlay and CarLife too (1.9.192)"
+          git push origin HEAD:main
+
+      - name: Trigger release build
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run build-apk.yml -R zhang-xiao-hei/Hplay --ref main -f variant=release || true
