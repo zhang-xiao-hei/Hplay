@@ -17,7 +17,7 @@ import com.ucarsink.sink.natives.SinkNative
  */
 class CarlinkController(
     private val context: Context,
-    private val config: CarlinkControl.CarConfig,
+    config: CarlinkControl.CarConfig,
     /**
      * 提供 AUTH 握手可用的**候选**口令（按优先级排列）。
      *
@@ -32,6 +32,7 @@ class CarlinkController(
     }
 
     private val tag = "CarlinkCtrl"
+    @Volatile private var config: CarlinkControl.CarConfig = config
     val videoSink = CarlinkVideoSink()
     private var connection: CarlinkConnection? = null
     @Volatile private var phoneIp: String? = null
@@ -117,6 +118,21 @@ class CarlinkController(
      * 通知手机切换日间/夜间。会话没建立时返回 false（宿主可在连接建立后再发一次）。
      */
     fun sendDayNight(day: Boolean): Boolean = connection?.sendDayNight(day) ?: false
+
+    /**
+     * 换协商配置（画布尺寸/DPI/工作模式）。会同步刷新 AUTH 的 screenInfo，
+     * 保证 CONTROL 的 GetUCarConfigResponse 和 AUTH 的 AuthResponse 说的是同一块画布。
+     */
+    fun updateConfig(next: CarlinkControl.CarConfig) {
+        config = next
+        com.hpplay.carlink.auth.CarlinkAuth.applyCanvas(next)
+        connection?.updateConfig(next)
+        Log.i(
+            tag,
+            "canvas -> ${next.screenWidth}x${next.screenHeight} dpi=${next.dpi} " +
+                "video=${next.videoWidth}x${next.videoHeight} workModes=${next.workModes}",
+        )
+    }
 
     fun stop() {
         started = false

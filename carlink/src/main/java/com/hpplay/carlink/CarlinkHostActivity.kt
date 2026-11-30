@@ -324,16 +324,7 @@ class CarlinkHostActivity : com.hpplay.LanguageAwareActivity() {
             false,
         )
         val initialArea = initialSpec.contentArea(dm.widthPixels, dm.heightPixels)
-        val config = CarlinkControl.CarConfig(
-            screenWidth = initialArea.width,
-            screenHeight = initialArea.height,
-            dpi = dm.densityDpi,
-            videoWidth = 1280,
-            videoHeight = 720,
-            fps = 30,
-            supportLowLatency = true,
-            supportHevc = true,
-        )
+        val config = buildCarConfig(initialArea)
         val ctrl = CarlinkController(
             this,
             config,
@@ -475,6 +466,53 @@ class CarlinkHostActivity : com.hpplay.LanguageAwareActivity() {
     private var videoViewRef: TextureView? = null
     private var pillViewRef: View? = null
 
+    /**
+     * 构造协商配置。
+     *
+     * 对齐 MiAuto / ICCOA 官方 demo 的口径，逐条：
+     *  1. carBrMac 是车机身份，**必须 6 字节**，且不能用 02:00:00:00:00:00 这类占位值；
+     *  2. workModes 只声明我们真能做的普通投屏（0x1），AuthResponse 也回同一个值；
+     *  3. 画布（screenWidth/Height）与编码目标（videoDisplayWidth/Height）必须是**同一块实测区域**，
+     *     以前画面写死 1280x720 而画布是实测值，手机按 1280x720 编，1920x720 车机上就被拉伸；
+     *  4. realDpi 必须给，手机用它算 DPI 缩放；
+     *  5. 低延迟解码模式声明 false：我们并没有实现低延迟切片解码，声明 true 只会让手机发
+     *     我们解不动的码流（黑屏有声）。
+     */
+    private fun buildCarConfig(area: com.hpplay.rail.ContentArea): CarlinkControl.CarConfig {
+        val dm = resources.displayMetrics
+        val dpi = dm.densityDpi.takeIf { it > 0 } ?: 240
+        val fps = runCatching {
+            @Suppress("DEPRECATION")
+            val hz = windowManager.defaultDisplay.refreshRate
+            hz.takeIf { it > 0f }?.toInt()?.coerceIn(15, 60)
+        }.getOrNull() ?: 30
+        val carBrMac = runCatching {
+            com.hpplay.carlink.ble.CarlinkBleServer.carIdBytesFor(this)
+        }.getOrDefault(ByteArray(0))
+        val c = CarlinkControl.CarConfig(
+            screenWidth = area.width,
+            screenHeight = area.height,
+            dpi = dpi,
+            realDpi = dpi,
+            videoWidth = area.width,
+            videoHeight = area.height,
+            fps = fps,
+            supportLowLatency = false,
+            supportHevc = true,
+            workModes = CarlinkControl.WORK_MODE_NORMAL_CAST,
+            carBrMac = carBrMac,
+        )
+        com.hpplay.carlink.auth.CarlinkAuth.applyCanvas(c)
+        com.hpplay.SessionLogger.log(
+            "carlink",
+            "canvas: " + c.screenWidth + "x" + c.screenHeight + " dpi=" + dpi +
+                " fps=" + fps + " carBrMac=" + carBrMac.joinToString("") { "%02x".format(it) } +
+                " workModes=" + c.workModes + " screenInfo=" +
+                com.hpplay.carlink.auth.CarlinkAuth.screenInfo,
+        )
+        return c
+    }
+
     private fun applyStatusRail(root: FrameLayout, video: TextureView, pill: View): com.hpplay.rail.ContentArea {
         rootViewRef = root
         videoViewRef = video
@@ -488,6 +526,10 @@ class CarlinkHostActivity : com.hpplay.LanguageAwareActivity() {
         val slim = false
         val spec = com.hpplay.rail.StatusRailSettings.spec(dm.density, panelW, panelH, edge, slim)
         val area = spec.contentArea(panelW, panelH)
+        // 画布必须跟着状态条走：停靠边/开关一变，可用区域就变，协商尺寸必须同步，
+        // 否则手机按旧尺寸编码 → 拉伸 + 触控偏移（MiAuto 文档里最典型的一条坑）。
+        runCatching { controller?.updateConfig(buildCarConfig(area)) }
+            .onFailure { Log.w(tag, "canvas sync failed", it) }
         // onResume 每次都会调用本方法：先把上一根状态条移除，否则会一层层叠加，
         // 表现为 CarLink 底部出现和 CarPlay/CarLife 不一样的"空条/错位条"。
         statusRailView?.let { previous -> (previous.parent as? ViewGroup)?.removeView(previous) }

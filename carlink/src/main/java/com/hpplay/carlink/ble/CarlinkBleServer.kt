@@ -78,6 +78,8 @@ class CarlinkBleServer(
     @Volatile private var running = false
     /** 广播身份块里的序列号（1 字节，自增，用于手机端去重）。 */
     @Volatile private var serial: Int = 0
+    /** 最近一次真正开始广播的时刻（elapsedRealtime），空闲重播据此计时。 */
+    @Volatile private var lastAdvertiseAt: Long = 0L
 
     /** 是否**真正**在广播（供宿主/日志查询）。注意：GATT server 起来不等于广播起来了。 */
     val isAdvertising: Boolean get() = running && advertisingStarted
@@ -99,6 +101,75 @@ class CarlinkBleServer(
         /** RSSI 阈值（1 字节）。 */
         private const val ADVERTISING_REFRESH_MILLIS = 20_000L
         private const val RSSI_THRESHOLD = 0x80.toByte()
+
+        /**
+         * 空闲期重播周期（参考 MiAuto 的配对码看门狗）。
+         *
+         * 只在「没有手机连着、也没人握手」时才重播，而且**不换序列号**：手机端按
+         * (carId, serial) 去重，号不变就不会把它当成新车机再弹一次提示；但 BLE 广播帧
+         * 重新发出，CarWith 那种"弹窗被关掉后就再也发现不了"的界面才能重新扫到车机。
+         */
+        private const val IDLE_RE_ADVERTISE_MILLIS = 30_000L
+
+        /**
+         * 车机身份（6 字节），给 CONTROL 通道的 GetUCarConfigResponse.carBrMac 用。
+         *
+         * 参考实现里 carBrMac 是车机身份，**必须恰好 6 字节**；之前这里没填（0 字节），
+         * 手机拿到的是一张"没有身份"的配置表。另外 Android 6 起非系统应用读到的蓝牙地址
+         * 恒为 02:00:00:00:00:00 这种占位值，把它当身份会让所有侧载车机共用同一个 id，
+         * 手机端会当成同一台车而复用错误的会话 —— 所以占位值一律作废，退回按 ANDROID_ID
+         * 派生的 6 字节（locally-administered，首位 bit1 置位，避免撞成组播/广播地址）。
+         */
+        fun carIdBytesFor(context: Context): ByteArray {
+            val hex = runCatching { com.hpplay.AirPlayPersistence.loadCarlinkCarId(context) }.getOrNull()
+                ?.takeIf { it.length >= 12 }
+                ?: runCatching { com.hpplay.network.LocalBluetoothAddress.peek() }.getOrNull()
+                    ?.takeIf { it.length >= 12 }
+                ?: derivedCarIdHex(context)
+            val bytes = runCatching {
+                ByteArray(6) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+            }.getOrNull()
+            if (bytes == null || isPlaceholderCarId(bytes)) {
+                val seed = runCatching {
+                    android.provider.Settings.Secure.getString(
+                        context.contentResolver,
+                        android.provider.Settings.Secure.ANDROID_ID,
+                    )
+                }.getOrNull().orEmpty().ifBlank { context.packageName }
+                val digest = runCatching {
+                    java.security.MessageDigest.getInstance("MD5")
+                        .digest((seed + "|hplay-carlink").toByteArray(Charsets.UTF_8))
+                }.getOrNull()
+                val out = digest?.copyOfRange(0, 6) ?: ByteArray(6) { i -> (i + 1).toByte() }
+                out[0] = ((out[0].toInt() and 0xFC) or 0x02).toByte()
+                return out
+            }
+            return bytes
+        }
+
+        private fun derivedCarIdHex(context: Context): String {
+            val seed = runCatching {
+                android.provider.Settings.Secure.getString(
+                    context.contentResolver,
+                    android.provider.Settings.Secure.ANDROID_ID,
+                )
+            }.getOrNull().orEmpty().ifBlank { context.packageName }
+            val digest = runCatching {
+                java.security.MessageDigest.getInstance("MD5")
+                    .digest((seed + "|hplay-carlink").toByteArray(Charsets.UTF_8))
+            }.getOrNull() ?: return CAR_ID
+            return digest.take(6).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        }
+
+        /** 全零 / 02:00:00:00:00:00 都是"没有真实地址"的占位值。 */
+        fun isPlaceholderCarId(bytes: ByteArray): Boolean {
+            if (bytes.size != 6) return true
+            var allZero = true
+            for (b in bytes) if (b.toInt() != 0) { allZero = false; break }
+            if (allZero) return true
+            return bytes[0].toInt() == 0x02 && bytes[1].toInt() == 0 && bytes[2].toInt() == 0 &&
+                bytes[3].toInt() == 0 && bytes[4].toInt() == 0 && bytes[5].toInt() == 0
+        }
     }
 
     fun start(): Boolean {
@@ -207,12 +278,28 @@ class CarlinkBleServer(
                 Log.i(tag, "advertising lost; restarting without rotating serial")
                 runCatching { startAdvertising(rotateSerial = false) }
                     .onFailure { Log.w(tag, "advertising keepalive restart failed", it) }
+                return
+            }
+            val idleFor = android.os.SystemClock.elapsedRealtime() - lastAdvertiseAt
+            if (connectedDevice == null && advertisingStarted &&
+                idleFor >= IDLE_RE_ADVERTISE_MILLIS
+            ) {
+                // 空闲重播：手机端 CarWith 把弹窗关掉之后不会主动再扫，只有让车机真的把广播
+                // 帧重新发一遍，它才会重新发现车机并弹一次配对。号不换，所以不会重复弹"已连接"。
+                Log.i(tag, "idle ${idleFor / 1000}s -> re-advertise (same serial=${serial})")
+                runCatching { advertiser?.stopAdvertisingSet(advertiseSetCallback) }
+                runCatching { advertiser?.stopAdvertising(advertiseCallback) }
+                advertisingStarted = false
+                runCatching { startAdvertising(rotateSerial = false) }
+                    .onFailure { Log.w(tag, "idle re-advertise failed", it) }
+                return
             }
             mainHandler.postDelayed(this, ADVERTISING_REFRESH_MILLIS)
         }
     }
 
     private fun startAdvertising(rotateSerial: Boolean = false) {
+        lastAdvertiseAt = android.os.SystemClock.elapsedRealtime()
         mainHandler.removeCallbacks(refreshAdvertising)
         mainHandler.postDelayed(refreshAdvertising, ADVERTISING_REFRESH_MILLIS)
         // 已经在广播、且这次不需要换号：什么都不做。反复 stop+start 会让手机侧的连接

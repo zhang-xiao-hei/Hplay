@@ -27,6 +27,8 @@ class CarlinkControl(
         val screenWidth: Int = 1280,
         val screenHeight: Int = 720,
         val dpi: Int = 240,
+        /** 真实屏幕密度（GetUCarConfigResponse.realDpi=24）。0 = 用 [dpi]。 */
+        val realDpi: Int = 0,
         val videoWidth: Int = 1280,
         val videoHeight: Int = 720,
         val fps: Int = 30,
@@ -40,7 +42,14 @@ class CarlinkControl(
         val supportVoiceWaken: Boolean = true,
         val supportHevc: Boolean = true,
         val sdkVersion: String = "Hplay-CarLink-1.0",
-        val workModes: Int = 0,
+        /**
+         * 车机声明的工作模式（GetUCarConfigResponse.workModes=18 / AuthResponse.workModes=8）。
+         *
+         * 参考 MiAuto：配置里声明什么，就必须和自己实际能做的一致。这里只会普通投屏，
+         * 所以声明 NORMAL_CAST(0x1)。以前这里是 0（等于"没声明任何模式"），手机端只能靠猜，
+         * 猜成「应用窗口」那种我们并不支持的形态时，协商就会走到一半失败。
+         */
+        val workModes: Int = WORK_MODE_NORMAL_CAST,
         val carBrMac: ByteArray = ByteArray(0),
         val vin: String? = null,
     )
@@ -104,6 +113,7 @@ class CarlinkControl(
             .setScreenWidth(c.screenWidth)
             .setScreenHeight(c.screenHeight)
             .setDpi(c.dpi)
+            .setRealDpi(if (c.realDpi > 0) c.realDpi else c.dpi)
             .setVideoDisplayWidth(c.videoWidth)
             .setVideoDisplayHeight(c.videoHeight)
             .setFps(c.fps)
@@ -162,5 +172,8 @@ class CarlinkControl(
     companion object {
         /** ControlIndex 字段 15：notify_switch_day_or_night（method 号即字段号）。 */
         private const val METHOD_SWITCH_DAY_NIGHT = 15
+
+        /** 工作模式位：只做普通投屏（车机整屏镜像）。 */
+        const val WORK_MODE_NORMAL_CAST = 1
     }
 }

@@ -18,7 +18,7 @@ import java.net.Socket
  * 通道用该密钥加密通信。
  */
 class CarlinkConnection(
-    private val config: CarlinkControl.CarConfig,
+    config: CarlinkControl.CarConfig,
     /**
      * 提供 AUTH 握手可用的**候选**口令（按优先级排列）：手机经 BLE 下发的配对码、车机本地
      * 生成的配对码、与手机共享的 WiFi 密码。返回空列表表示暂不可用。
@@ -44,6 +44,12 @@ class CarlinkConnection(
     private var videoServer: ServerSocket? = null
     private var uibcServer: ServerSocket? = null
 
+    /**
+     * 协商配置。车机状态条（停靠边、可见与否）随时会变，投屏画布必须跟着变：
+     * 参考 MiAuto 的经验，画布尺寸和手机实际编码出来的画面不一致时，画面会被拉伸、
+     * 触控坐标整体偏移；所以这里允许在会话外随时替换，下一次手机连入就用新值协商。
+     */
+    @Volatile private var config: CarlinkControl.CarConfig = config
     private var auth: CarlinkAuth? = null
     private var control: CarlinkControl? = null
     private val extraChannels = mutableListOf<CarlinkChannel>()
@@ -184,6 +190,12 @@ class CarlinkConnection(
         )
         auth = a
         a.start()
+    }
+
+    /** 更新协商配置（画布/DPI/工作模式等），下一次连接立即生效。 */
+    fun updateConfig(next: CarlinkControl.CarConfig) {
+        config = next
+        Log.i(tag, "config updated: ${next.screenWidth}x${next.screenHeight}@${next.dpi}")
     }
 
     private fun acceptControl(socket: Socket) {

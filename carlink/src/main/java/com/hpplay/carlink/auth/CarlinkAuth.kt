@@ -152,6 +152,9 @@ class CarlinkAuth(
             ByteArray(0)
         }
 
+        // AuthResponse.workModes 是「车机端**选择**的工作模式」，不是手机端那串候选取并集。
+        // 参考 MiAuto 的 onSelectWorkMode：优先普通投屏；我们只会这一种，所以只回它。
+        val chosenWorkMode = chooseWorkMode(pendingWorkModes)
         val resp = UCarProto.AuthResponse.newBuilder()
             .setVersion(PROTOCOL_VERSION)
             .setAuthPk(com.google.protobuf.ByteString.copyFrom(authPkBytes))
@@ -160,7 +163,7 @@ class CarlinkAuth(
             .setAgreementPkSig(com.google.protobuf.ByteString.copyFrom(agreementPkSig))
             .setRandom(com.google.protobuf.ByteString.copyFrom(serverRandom))
             .setResult(RESULT_OK)
-            .setWorkModes(pendingWorkModes)
+            .setWorkModes(chosenWorkMode)
             .setDayOrNightMode(DAY_MODE)
             .setScreenInfo(screenInfo)
             .build()
@@ -206,6 +209,30 @@ class CarlinkAuth(
         )
     }
 
+    /**
+     * 从手机声明的候选取一个我们真能做的模式。
+     *
+     * 手机端 `workModes` 是位集合；车机只能整屏普通投屏，所以：
+     *  - 手机声明里含 NORMAL_CAST(0x1) → 回 0x1；
+     *  - 手机没声明（0）→ 也回 0x1（协议里这是"默认普通投屏"）；
+     *  - 只声明了别的位 → 只保留最低位，绝不做"把整串集合原样回给手机"那种事，
+     *    否则手机可能按集合里的「应用窗口」模式去协商，而我们根本没有那个能力。
+     */
+    private fun chooseWorkMode(phoneModes: Int): Int {
+        val normal = com.hpplay.carlink.channel.CarlinkControl.WORK_MODE_NORMAL_CAST
+        val chosen = when {
+            phoneModes == 0 -> normal
+            phoneModes and normal != 0 -> normal
+            else -> phoneModes and -phoneModes
+        }
+        Log.i(
+            tag,
+            "workMode select: phone=$phoneModes -> $chosen (NORMAL_CAST=$normal)",
+        )
+        logSession("workMode select: phone=$phoneModes -> chosen=$chosen")
+        return chosen
+    }
+
     private fun signEcdsa(kp: KeyPair, data: ByteArray): ByteArray {
         val sig = Signature.getInstance("SHA256withECDSA")
         sig.initSign(kp.private)
@@ -232,7 +259,18 @@ class CarlinkAuth(
         /** 低于这个长度的"口令"视为没有口令（宁可降级为空字段，也不拿垃圾值算 HMAC）。 */
         const val MIN_PIN_LENGTH = 4
 
-        // 屏幕信息格式 w_h_dpi_sww_swh（由宿主在 setScreenInfo 时覆盖）
+        // 屏幕信息格式 w_h_dpi_sww_swh（由宿主经 [applyCanvas] 覆盖）
         @Volatile var screenInfo: String = "1280_720_240_1280_720"
+
+        /**
+         * 车机把"我打算用的画布"写给 AUTH。
+         *
+         * 参考 MiAuto：手机拿到 screenInfo 后按这个尺寸协商编码，如果这里写死 1280_720，
+         * 车机是 1920x720 时手机就会按 1280x720 编，画面被拉伸；所以画布一变必须同步。
+         */
+        fun applyCanvas(c: com.hpplay.carlink.channel.CarlinkControl.CarConfig) {
+            val dpi = if (c.realDpi > 0) c.realDpi else c.dpi
+            screenInfo = "${c.screenWidth}_${c.screenHeight}_${dpi}_${c.videoWidth}_${c.videoHeight}"
+        }
     }
 }
