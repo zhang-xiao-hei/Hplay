@@ -1,0 +1,47 @@
+name: Fix 189
+
+on:
+  push:
+    branches: [fix-189]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Patch two files and push to main
+        run: |
+          set -e
+          git config user.name "hplay-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git fetch origin main
+          git checkout main
+          dl() {
+            url="$1"; out="$2"; want="$3"
+            for i in 1 2 3 4 5; do
+              curl -sSL --insecure --http1.1 --retry 3 --retry-all-errors -o "$out" "$url" || true
+              if [ "$(wc -c < "$out" 2>/dev/null || echo 0)" = "$want" ]; then echo "ok $out"; return 0; fi
+              wget -q --no-check-certificate -O "$out" "$url" || true
+              if [ "$(wc -c < "$out" 2>/dev/null || echo 0)" = "$want" ]; then echo "ok(wget) $out"; return 0; fi
+              sleep 5
+            done
+            echo "FAILED $out"; return 1
+          }
+          dl https://aka.doubaocdn.com/s/I5NjMWA5RN carlink/src/main/java/com/hpplay/carlink/CarlinkHostActivity.kt 82475
+          dl https://aka.doubaocdn.com/s/1pzs7U4lC2 carlink/src/main/java/com/hpplay/carlink/CarlinkOverlaySettingsActivity.kt 30837
+          git status --short
+          git add -A
+          git commit -m "fix(carlink): 补 com.hpplay.host.R 导入与 getChildAt 类型收窄"
+          git push origin HEAD:main
+      - name: Trigger release build
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run build-apk.yml -R zhang-xiao-hei/Hplay --ref main -f variant=release
