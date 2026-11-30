@@ -1,0 +1,50 @@
+name: Apply 190
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch files from CDN
+        run: |
+          set -e
+          dl() { url="$1"; out="$2"; exp="$3";
+            curl -sSL --insecure --http1.1 --retry 3 --retry-all-errors "$url" -o "$out" || \
+            wget -q --no-check-certificate -O "$out" "$url";
+            got=$(wc -c < "$out"); echo "$out -> $got (expect $exp)";
+            if [ "$got" != "$exp" ]; then echo "SIZE MISMATCH $out"; exit 1; fi; }
+          dl https://aka.doubaocdn.com/s/WWjGIBtzFS gradle.properties 1938
+          dl https://aka.doubaocdn.com/s/PqP4S0hdZr carlink/src/main/java/com/hpplay/carlink/ble/CarlinkBleServer.kt 37960
+          dl https://aka.doubaocdn.com/s/ZzrcC7NAoe carlink/src/main/java/com/hpplay/carlink/CarlinkController.kt 5568
+          dl https://aka.doubaocdn.com/s/ZlsmV7FAvU carlink/src/main/java/com/hpplay/carlink/auth/CarlinkAuth.kt 12685
+          dl https://aka.doubaocdn.com/s/CQ64yiPXeL carlink/src/main/java/com/hpplay/carlink/channel/CarlinkControl.kt 7661
+          dl https://aka.doubaocdn.com/s/mnaju1U1no carlink/src/main/java/com/hpplay/carlink/CarlinkHostActivity.kt 84836
+          dl https://aka.doubaocdn.com/s/UJz1ySIW07 carlink/src/main/java/com/hpplay/carlink/conn/CarlinkConnection.kt 12844
+          grep -n "1.9.190" gradle.properties
+
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.name "hplay-bot"
+          git config user.email "bot@hplay.local"
+          git add -A
+          git commit -m "feat(carlink): align config negotiation with MiAuto reference (1.9.190)"
+          git push origin HEAD:main
+
+      - name: Trigger release build
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run build-apk.yml -R zhang-xiao-hei/Hplay --ref main -f variant=release || true
