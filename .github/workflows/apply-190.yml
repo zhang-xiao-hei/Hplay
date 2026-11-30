@@ -1,6 +1,8 @@
 name: Apply 190
 
 on:
+  push:
+    branches: [apply-190]
   workflow_dispatch:
 
 permissions:
