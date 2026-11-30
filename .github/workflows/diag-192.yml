@@ -1,0 +1,55 @@
+name: Diag 192
+
+on:
+  push:
+    branches: [diag-192]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-37.0
+            build-tools;36.0.0
+            ndk;28.2.13676358
+            cmake;3.22.1
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile three modules
+        run: |
+          set +e
+          chmod +x ./gradlew
+          ./gradlew :common:compileReleaseKotlin :carlife:compileReleaseKotlin :carlink:compileReleaseKotlin --console=plain --continue --stacktrace > /tmp/full.log 2>&1
+          echo "exit=$?"
+          grep -E "^e: |error:|FAILED|Unresolved|Caused by" /tmp/full.log | head -120 > /tmp/diag_summary.txt
+          tail -60 /tmp/full.log >> /tmp/diag_summary.txt
+          wc -l /tmp/full.log /tmp/diag_summary.txt
+
+      - name: Upload diag log
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          gh release view diag-192 >/dev/null 2>&1 || gh release create diag-192 --title "diag-192" --notes "diagnostics"
+          gh release upload diag-192 /tmp/diag_summary.txt --clobber
+          cp /tmp/full.log /tmp/full_192.log
+          gh release upload diag-192 /tmp/full_192.log --clobber
