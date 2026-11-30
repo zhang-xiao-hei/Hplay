@@ -3688,15 +3688,15 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
                 appendLog("overlay: menu settings " + (if (checked) "shown" else "hidden"))
             },
             rows.switch(
-                labelText = getString(R.string.settings_overlay_show_home),
-                description = getString(R.string.settings_overlay_show_home_desc),
-                checked = overlay.showHome,
+                labelText = getString(R.string.settings_overlay_show_switch),
+                description = getString(R.string.settings_overlay_show_switch_desc),
+                checked = overlay.showSwitch,
             ) { checked ->
                 com.hpplay.CarlinkOverlayPrefs.save(
                     this,
-                    com.hpplay.CarlinkOverlayPrefs.load(this).copy(showHome = checked),
+                    com.hpplay.CarlinkOverlayPrefs.load(this).copy(showSwitch = checked),
                 )
-                appendLog("overlay: menu home " + (if (checked) "shown" else "hidden"))
+                appendLog("overlay: menu switch " + (if (checked) "shown" else "hidden"))
             },
             rows.action(
                 labelText = getString(R.string.settings_overlay_adjust),

@@ -11,7 +11,7 @@ import android.content.Context
  *  - 想再加一个动作（比如「返回主页面」）就得再加一套坐标。
  *
  * 现在统一成一颗球：**球本身可拖到任意位置**，点一下展开菜单，菜单里放
- * 「退出」「设置」「返回主页面」三项（各自可单独关闭）。每台车机只需要记住**一个点**。
+ * 「退出」「切换」「设置」三项（各自可单独关闭）。每台车机只需要记住**一个点**。
  *
  * 约定：
  *  - [AUTO]（-1）表示跟随宿主默认位置（右侧竖直居中）；其余值是**坐标基准分辨率下的绝对像素**
@@ -29,7 +29,14 @@ object CarlinkOverlayPrefs {
     private const val KEY_BALL_SIZE = "ball_size_dp"
     private const val KEY_MENU_EXIT = "menu_exit"
     private const val KEY_MENU_SETTINGS = "menu_settings"
-    private const val KEY_MENU_HOME = "menu_home"
+    private const val KEY_MENU_SWITCH = "menu_switch"
+    /**
+     * 1.9.190 之前的「返回主页面」开关。
+     *
+     * 菜单项从「退出/设置/返回主页面」改成「退出/切换/设置」后，这一位被复用为「切换协议」，
+     * 但老存档写在 `menu_home` 里，所以读取时先看新键、再退回老键，升级后菜单不会突然少一项。
+     */
+    private const val LEGACY_MENU_HOME = "menu_home"
     private const val KEY_BASIS_W = "basis_w"
     private const val KEY_BASIS_H = "basis_h"
     private const val KEY_STREAM_W = "stream_w"
@@ -63,8 +70,8 @@ object CarlinkOverlayPrefs {
         val showExit: Boolean = true,
         /** 菜单项：设置（打开共享设置页）。 */
         val showSettings: Boolean = true,
-        /** 菜单项：返回主页面（回到车机桌面，投屏保持连接）。 */
-        val showHome: Boolean = true,
+        /** 菜单项：切换（断开当前协议，回协议选择页换一个投屏协议）。 */
+        val showSwitch: Boolean = true,
         /** 坐标基准分辨率；0 表示未设置，按宿主当前窗口尺寸解释。 */
         val basisWidth: Int = 0,
         val basisHeight: Int = 0,
@@ -76,7 +83,7 @@ object CarlinkOverlayPrefs {
         val ballHasPosition: Boolean get() = ballX != AUTO || ballY != AUTO
 
         /** 菜单里至少留一项，否则球点开就是空的。 */
-        val menuHasAnyItem: Boolean get() = showExit || showSettings || showHome
+        val menuHasAnyItem: Boolean get() = showExit || showSwitch || showSettings
 
         /** 坐标基准：存过就用存的，没存过就等于当前画面尺寸（兼容老存档）。 */
         fun basis(panelWidth: Int, panelHeight: Int): Pair<Int, Int> =
@@ -106,7 +113,10 @@ object CarlinkOverlayPrefs {
                 .coerceIn(MIN_SIZE_DP, MAX_SIZE_DP),
             showExit = prefs.getBoolean(KEY_MENU_EXIT, legacyExit),
             showSettings = prefs.getBoolean(KEY_MENU_SETTINGS, legacySettings),
-            showHome = prefs.getBoolean(KEY_MENU_HOME, true),
+            showSwitch = prefs.getBoolean(
+                KEY_MENU_SWITCH,
+                prefs.getBoolean(LEGACY_MENU_HOME, true),
+            ),
             basisWidth = prefs.getInt(KEY_BASIS_W, 0),
             basisHeight = prefs.getInt(KEY_BASIS_H, 0),
             streamWidth = prefs.getInt(KEY_STREAM_W, 0),
@@ -122,7 +132,7 @@ object CarlinkOverlayPrefs {
             .putInt(KEY_BALL_SIZE, overlay.ballSizeDp.coerceIn(MIN_SIZE_DP, MAX_SIZE_DP))
             .putBoolean(KEY_MENU_EXIT, overlay.showExit)
             .putBoolean(KEY_MENU_SETTINGS, overlay.showSettings)
-            .putBoolean(KEY_MENU_HOME, overlay.showHome)
+            .putBoolean(KEY_MENU_SWITCH, overlay.showSwitch)
             .putInt(KEY_BASIS_W, overlay.basisWidth)
             .putInt(KEY_BASIS_H, overlay.basisHeight)
             .putInt(KEY_STREAM_W, overlay.streamWidth)
@@ -165,7 +175,7 @@ object CarlinkOverlayPrefs {
                 ballSizeDp = DEFAULT_SIZE_DP,
                 showExit = true,
                 showSettings = true,
-                showHome = true,
+                showSwitch = true,
                 streamWidth = current.streamWidth,
                 streamHeight = current.streamHeight,
             ),

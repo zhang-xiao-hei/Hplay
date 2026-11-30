@@ -1071,8 +1071,13 @@ class CarlinkHostActivity : com.hpplay.LanguageAwareActivity() {
     }
 
     /**
-     * 展开「退出 / 设置 / 返回主页面」。按用户开关逐项组装，落位在球旁边：
-     * 右边放不下就翻到左边，竖直方向夹在屏幕内。
+     * 展开「退出 / 切换 / 设置」。按用户开关逐项组装，落位在球旁边：
+     * 左边放不下就翻到右边，竖直方向夹在屏幕内。
+     *
+     * 三项都必须是"真能用"的入口，不只是画上去：
+     *  - 退出：拆掉 WFD sink + 认证连接，回协议选择页（[exitProjection]）；
+     *  - 切换：拆掉同一条链路，但**保留广播**，回协议选择页换协议（[switchProtocol]）；
+     *  - 设置：带 CARLINK 页签打开共享设置页（[openSettings]）。
      */
     private fun showOverlayMenu() {
         val menu = overlayMenuView ?: return
@@ -1087,8 +1092,8 @@ class CarlinkHostActivity : com.hpplay.LanguageAwareActivity() {
             )
         }
         if (overlay.showExit) addRow(getString(R.string.cast_exit_link)) { exitProjection() }
+        if (overlay.showSwitch) addRow(getString(R.string.cast_menu_switch)) { switchProtocol() }
         if (overlay.showSettings) addRow(getString(R.string.settings_open)) { openSettings() }
-        if (overlay.showHome) addRow(getString(R.string.cast_back_home)) { backToHomeScreen() }
         if (menu.childCount == 0) return
 
         val ballLp = ball.layoutParams as? FrameLayout.LayoutParams ?: return
@@ -1213,8 +1218,32 @@ class CarlinkHostActivity : com.hpplay.LanguageAwareActivity() {
     }
 
     /**
+     * 切换协议：拆掉当前 CarLink 会话，回到协议选择页换一个协议（CarPlay / CarLife / CarLink）。
+     *
+     * 与「退出」的差别只在措辞和落点：两者都必须先把端口/热点/会话清干净，否则选完新协议后
+     * 旧协议还占着 AUTH/CONTROL 端口和热点，新协议起不来——这正是"切换后连不上"的常见原因。
+     */
+    private fun switchProtocol() {
+        com.hpplay.SessionLogger.log("carlink", "overlay menu: switch protocol")
+        hideOverlayMenu()
+        runCatching { controller?.stop() }
+        controller = null
+        videoReady = false
+        // 广播留着：用户可能只是想从 CarLink 换到 CarPlay 再换回来，别让车机从"可发现"里消失。
+        runCatching { hotspot?.stop() }
+        hotspot = null
+        discoveryResponder?.stop()
+        discoveryResponder = null
+        startActivity(
+            Intent(this, ProtocolPickerActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+        )
+        finish()
+    }
+
+    /**
      * 回车机主页面（桌面）：投屏链路不断，只是把投屏页退到后台，让 Launcher 浮上来。
-     * 和「退出」的区别就在这里——退出会断开手机连接并回协议选择页。
+     * 菜单里已不再默认提供这一项，保留方法给手势/后续入口复用。
      */
     private fun backToHomeScreen() {
         com.hpplay.SessionLogger.log("carlink", "overlay menu: back to home screen")

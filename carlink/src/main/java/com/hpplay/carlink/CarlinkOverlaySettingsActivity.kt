@@ -39,7 +39,7 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
     private lateinit var showBallSwitch: Switch
     private lateinit var menuExitSwitch: Switch
     private lateinit var menuSettingsSwitch: Switch
-    private lateinit var menuHomeSwitch: Switch
+    private lateinit var menuSwitch: Switch
     private lateinit var ballXField: EditText
     private lateinit var ballYField: EditText
 
@@ -151,17 +151,17 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
         menuSettingsSwitch = settingsRow.second
         showCard.addView(settingsRow.first)
         showCard.addView(divider())
-        val homeRow = switchRow(
-            getString(R.string.settings_overlay_show_home),
-            getString(R.string.settings_overlay_show_home_desc),
-            prefs.showHome,
+        val switchRowView = switchRow(
+            getString(R.string.settings_overlay_show_switch),
+            getString(R.string.settings_overlay_show_switch_desc),
+            prefs.showSwitch,
         ) { checked ->
-            prefs = prefs.copy(showHome = checked)
+            prefs = prefs.copy(showSwitch = checked)
             persist()
             applyPreview()
         }
-        menuHomeSwitch = homeRow.second
-        showCard.addView(homeRow.first)
+        menuSwitch = switchRowView.second
+        showCard.addView(switchRowView.first)
         root.addView(showCard)
 
         // 2. 球径
@@ -612,7 +612,7 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
         updateBasisLabels()
         previewLabel.text = getString(R.string.settings_ball_basis_title) +
             " ${basisW()}x${basisH()}px　${"%.2f".format(previewWidth.toFloat() / basisW())}x"
-        val menuCount = listOf(prefs.showExit, prefs.showSettings, prefs.showHome).count { it }
+        val menuCount = listOf(prefs.showExit, prefs.showSwitch, prefs.showSettings).count { it }
         footer.text = "$bx,$by px　·　" +
             (if (prefs.showBall && menuCount > 0) "$menuCount" else "0") + " / 3"
     }
@@ -692,7 +692,7 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
         showBallSwitch.isChecked = prefs.showBall
         menuExitSwitch.isChecked = prefs.showExit
         menuSettingsSwitch.isChecked = prefs.showSettings
-        menuHomeSwitch.isChecked = prefs.showHome
+        menuSwitch.isChecked = prefs.showSwitch
         updateBasisLabels()
         syncSizeButtons()
     }
@@ -722,7 +722,7 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
             "carlink",
             "overlay ball prefs: show=${prefs.showBall} size=${prefs.ballSizeDp}dp " +
                 "pos=${prefs.ballX},${prefs.ballY} basis=${basisW()}x${basisH()} " +
-                "menu(exit=${prefs.showExit},settings=${prefs.showSettings},home=${prefs.showHome})",
+                "menu(exit=${prefs.showExit},switch=${prefs.showSwitch},settings=${prefs.showSettings})",
         )
     }
 

@@ -653,7 +653,7 @@
     <string name="settings_band_style_blue">Blue</string>
     <string name="settings_band_style_green">Green</string>
     <string name="cast_ball_glyph">⋯</string>
-    <string name="cast_ball_hint">Cast menu: tap for Exit / Settings / Home, drag to move</string>
+    <string name="cast_ball_hint">Cast menu: tap for Exit / Switch / Settings, drag to move</string>
     <string name="cast_back_home">Home</string>
     <string name="settings_carlink_overlay">Cast floating ball</string>
     <string name="settings_carlink_overlay_desc">The floating ball over the cast screen: visibility, size, menu items and pixel position.</string>
@@ -663,6 +663,9 @@
     <string name="settings_overlay_show_ball_desc">When off there is no ball; three-finger swipe still opens settings and system Back still exits.</string>
     <string name="settings_overlay_show_exit">Menu: "Exit"</string>
     <string name="settings_overlay_show_exit_desc">Tap the ball, then Exit: disconnects the phone and returns to the protocol picker.</string>
+    <string name="cast_menu_switch">Switch</string>
+    <string name="settings_overlay_show_switch">Menu: "Switch"</string>
+    <string name="settings_overlay_show_switch_desc">Tap the ball, then Switch: tears down the current link and returns to protocol selection.</string>
     <string name="settings_overlay_show_settings">Menu: "Settings"</string>
     <string name="settings_overlay_show_settings_desc">Tap the ball, then Settings: opens the shared settings screen.</string>
     <string name="settings_overlay_show_home">Menu: "Home"</string>

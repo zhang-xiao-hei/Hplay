@@ -653,7 +653,7 @@
     <string name="settings_band_style_blue">深蓝</string>
     <string name="settings_band_style_green">墨绿</string>
     <string name="cast_ball_glyph">⋯</string>
-    <string name="cast_ball_hint">投屏菜单：点一下展开退出/设置/返回主页面，可拖动</string>
+    <string name="cast_ball_hint">投屏菜单：点一下展开退出/切换/设置，可拖动</string>
     <string name="cast_back_home">返回主页面</string>
     <string name="settings_carlink_overlay">投屏悬浮球</string>
     <string name="settings_carlink_overlay_desc">连接成功后投屏画面上那颗悬浮球：显示与否、大小、菜单项、像素级位置。</string>
@@ -663,6 +663,9 @@
     <string name="settings_overlay_show_ball_desc">关闭后投屏画面上不再有球；仍可用三指下滑打开设置、用系统返回退出。</string>
     <string name="settings_overlay_show_exit">菜单里显示「退出」</string>
     <string name="settings_overlay_show_exit_desc">点球 → 退出：断开手机连接并回到协议选择页。</string>
+    <string name="cast_menu_switch">切换</string>
+    <string name="settings_overlay_show_switch">菜单里显示「切换」</string>
+    <string name="settings_overlay_show_switch_desc">点球 → 切换：断开当前投屏并回到协议选择页，可换成 CarPlay / CarLife。</string>
     <string name="settings_overlay_show_settings">菜单里显示「设置」</string>
     <string name="settings_overlay_show_settings_desc">点球 → 设置：打开共享设置页。</string>
     <string name="settings_overlay_show_home">菜单里显示「返回主页面」</string>
