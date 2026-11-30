@@ -1,0 +1,53 @@
+name: Apply 191
+
+on:
+  push:
+    branches: [apply-191]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch files from CDN
+        run: |
+          set -e
+          dl() { url="$1"; out="$2"; exp="$3";
+            curl -sSL --insecure --http1.1 --retry 3 --retry-all-errors "$url" -o "$out" || \
+            wget -q --no-check-certificate -O "$out" "$url";
+            got=$(wc -c < "$out"); echo "$out -> $got (expect $exp)";
+            if [ "$got" != "$exp" ]; then echo "SIZE MISMATCH $out"; exit 1; fi; }
+          dl https://aka.doubaocdn.com/s/lLCnUr33VV gradle.properties 1938
+          dl https://aka.doubaocdn.com/s/kRU0SN2sb5 common/src/main/java/com/hpplay/CarlinkOverlayPrefs.kt 8902
+          dl https://aka.doubaocdn.com/s/7umcnn3RUk common/src/main/java/com/hpplay/CarPlayHostActivity.kt 353810
+          dl https://aka.doubaocdn.com/s/gtDZcqjDcQ common/src/main/res/values/strings.xml 59422
+          dl https://aka.doubaocdn.com/s/nGVuUmaYIv common/src/main/res/values-zh-rCN/strings.xml 58127
+          dl https://aka.doubaocdn.com/s/eOLdUd4RGA carlink/src/main/java/com/hpplay/carlink/CarlinkHostActivity.kt 86312
+          dl https://aka.doubaocdn.com/s/TGByGQ7EJS carlink/src/main/java/com/hpplay/carlink/CarlinkOverlaySettingsActivity.kt 30859
+          grep -n "1.9.191" gradle.properties
+          grep -c "cast_menu_switch" common/src/main/res/values/strings.xml common/src/main/res/values-zh-rCN/strings.xml
+
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.name "hplay-bot"
+          git config user.email "bot@hplay.local"
+          git add -A
+          git commit -m "feat(carlink): floating ball menu -> Exit / Switch / Settings, switch tears down link (1.9.191)"
+          git push origin HEAD:main
+
+      - name: Trigger release build
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run build-apk.yml -R zhang-xiao-hei/Hplay --ref main -f variant=release || true
