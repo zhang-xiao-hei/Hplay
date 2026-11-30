@@ -1,0 +1,65 @@
+name: Apply 192b
+
+on:
+  push:
+    branches: [apply-192b]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch fixed file from CDN
+        run: |
+          set -e
+          curl -sSL --insecure --http1.1 --retry 3 --retry-all-errors "https://aka.doubaocdn.com/s/5WumRi1TJC" -o common/src/main/java/com/hpplay/CastOverlayBall.kt
+          got=$(wc -c < common/src/main/java/com/hpplay/CastOverlayBall.kt)
+          echo "CastOverlayBall.kt -> $got (expect 14230)"
+          [ "$got" = "14230" ] || exit 1
+          grep -n "import com.hpplay.host.R" common/src/main/java/com/hpplay/CastOverlayBall.kt
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-37.0
+            build-tools;36.0.0
+            ndk;28.2.13676358
+            cmake;3.22.1
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile check
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :common:compileReleaseKotlin :carlife:compileReleaseKotlin :carlink:compileReleaseKotlin --console=plain
+
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.name "hplay-bot"
+          git config user.email "bot@hplay.local"
+          git add -A
+          git commit -m "fix(cast): import R in CastOverlayBall (1.9.192)"
+          git push origin HEAD:main
+
+      - name: Trigger release build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run build-apk.yml -R zhang-xiao-hei/Hplay --ref main -f variant=release
