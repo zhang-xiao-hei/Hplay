@@ -12,6 +12,8 @@ import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+
+import com.hpplay.host.R
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
