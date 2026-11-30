@@ -1,0 +1,52 @@
+name: Apply 189
+
+on:
+  push:
+    branches: [apply-189]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Overwrite files from CDN and push to main
+        run: |
+          set -e
+          git config user.name "hplay-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git fetch origin main
+          git checkout main
+          dl() {
+            url="$1"; out="$2"; want="$3"
+            for i in 1 2 3 4 5; do
+              curl -sSL --insecure --http1.1 --retry 3 --retry-all-errors -o "$out" "$url" || true
+              if [ "$(wc -c < "$out" 2>/dev/null || echo 0)" = "$want" ]; then echo "ok $out $(wc -c < "$out")"; return 0; fi
+              wget -q --no-check-certificate -O "$out" "$url" || true
+              if [ "$(wc -c < "$out" 2>/dev/null || echo 0)" = "$want" ]; then echo "ok(wget) $out $(wc -c < "$out")"; return 0; fi
+              echo "retry $i $out"; sleep 5
+            done
+            echo "FAILED to fetch $out (want $want)"; return 1
+          }
+          dl https://aka.doubaocdn.com/s/XBJ8RT26Sv carlink/src/main/java/com/hpplay/carlink/CarlinkHostActivity.kt 82456
+          dl https://aka.doubaocdn.com/s/pvVjDRVizv carlink/src/main/java/com/hpplay/carlink/CarlinkOverlaySettingsActivity.kt 30812
+          dl https://aka.doubaocdn.com/s/f8mLeP6y5V common/src/main/java/com/hpplay/CarlinkOverlayPrefs.kt 8400
+          dl https://aka.doubaocdn.com/s/1KgUReix47 common/src/main/java/com/hpplay/CarPlayHostActivity.kt 353800
+          dl https://aka.doubaocdn.com/s/0xWUdnvsDT common/src/main/res/values/strings.xml 59144
+          dl https://aka.doubaocdn.com/s/U0DqtZKJzN common/src/main/res/values-zh-rCN/strings.xml 57841
+          dl https://aka.doubaocdn.com/s/8OZwVyRU9I gradle.properties 1938
+          git status --short
+          git add -A
+          git commit -m "feat(carlink): 退出/设置合并为可拖拽悬浮球，新增返回主页面与球位/球径设置 (1.9.189)"
+          git push origin HEAD:main
+      - name: Trigger release build
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run build-apk.yml -R zhang-xiao-hei/Hplay --ref main -f variant=release
