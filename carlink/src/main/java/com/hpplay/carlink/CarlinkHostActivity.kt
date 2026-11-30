@@ -52,9 +52,14 @@ class CarlinkHostActivity : com.hpplay.LanguageAwareActivity() {
     private var modeToggle: TextView? = null
     /** Top-right "switch protocol" pill — kept only while disconnected; hidden once CarLink is linked. */
     private var switchProtocolButton: TextView? = null
-    /** Top-left "exit" link — shown once the phone is linked so the user can leave the cast screen. */
-    private var exitLinkButton: TextView? = null
-    /** Top-right settings gear — 长按它进入「投屏界面按钮」设置（显隐 + 像素位置）。 */
+    /** 投屏界面上的悬浮球（连接成功后才有；点开是「退出/设置/返回主页面」菜单，可拖拽）。 */
+    private var overlayBallView: View? = null
+    private var overlayMenuView: LinearLayout? = null
+    private var overlayBallSizePx: Int = 0
+    /** 菜单自动收起。驾驶中弹出菜单不收起会挡住画面，也不能一直挂着。 */
+    private val overlayHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val hideOverlayMenuRunnable = Runnable { hideOverlayMenu() }
+    /** 等待页（未连接）的设置齿轮：连上后让位给悬浮球。 */
     private var settingsGearButton: android.widget.ImageButton? = null
     /** 最近一次已下发给手机的日间/夜间（null = 本次连接还没发过）。 */
     @Volatile private var lastDayNightNotify: Boolean? = null
@@ -206,35 +211,68 @@ class CarlinkHostActivity : com.hpplay.LanguageAwareActivity() {
         )
         this.switchProtocolButton = switch
 
-        // 左上角「退出」链接：连接成功后出现，点击断开投屏并回到协议选择页。
-        val exitLink = TextView(this).apply {
-            text = getString(R.string.cast_exit_link)
-            setTextColor(palette.text)
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(20), dp(10), dp(20), dp(10))
+        // 悬浮球：连接成功后投屏画面上只留这一颗球。
+        // 点一下展开「退出 / 设置 / 返回主页面」菜单；长按直接进「投屏悬浮球」设置页；
+        // 按住拖动可以放到屏幕任意位置，松手即落盘（基准分辨率像素），下次连接回到原位。
+        val ballPrefs = com.hpplay.CarlinkOverlayPrefs.load(this)
+        val ballPx = dp(ballPrefs.sanitizedSizeDp())
+        val ball = FrameLayout(this).apply {
             background = GradientDrawable().apply {
-                cornerRadius = dp(999).toFloat()
+                shape = GradientDrawable.OVAL
                 setColor(palette.surfaceElevated)
                 setStroke(dp(1), palette.cardBorder)
             }
             isClickable = true
             isFocusable = true
-            contentDescription = getString(R.string.cast_exit_hint)
-            setOnClickListener { exitProjection() }
+            contentDescription = getString(R.string.cast_ball_hint)
+            alpha = 0.92f
+            visibility = View.GONE
+        }
+        ball.addView(
+            TextView(this).apply {
+                text = getString(R.string.cast_ball_glyph)
+                setTextColor(palette.title)
+                textSize = (ballPrefs.sanitizedSizeDp() / 3).toFloat()
+                gravity = Gravity.CENTER
+                isClickable = false
+                isFocusable = false
+            },
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER,
+            ),
+        )
+        root.addView(
+            ball,
+            FrameLayout.LayoutParams(ballPx, ballPx, Gravity.TOP or Gravity.START).apply {
+                leftMargin = dp(16)
+                topMargin = dp(16)
+            },
+        )
+        this.overlayBallView = ball
+        this.overlayBallSizePx = ballPx
+
+        // 展开菜单：固定宽度的竖排卡片，落位在球旁边（贴边时自动翻到另一侧）。
+        val menu = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(palette.surfaceElevated)
+                setStroke(dp(1), palette.cardBorder)
+            }
+            setPadding(dp(6), dp(6), dp(6), dp(6))
             visibility = View.GONE
         }
         root.addView(
-            exitLink,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.START,
-            ).apply { topMargin = dp(14); marginStart = dp(16) },
+            menu,
+            FrameLayout.LayoutParams(dp(OVERLAY_MENU_WIDTH_DP), dp(1), Gravity.TOP or Gravity.START),
         )
-        this.exitLinkButton = exitLink
+        this.overlayMenuView = menu
+        attachBallTouch(ball)
 
-        // 设置齿轮：打开共享设置页（settings-only），CarLink 自己保持前台监听。三指下滑同效。
+        // 设置齿轮：只在还没连上的等待页提供设置入口（三指下滑同效）。
+        // 连上之后它就让位给悬浮球「设置」菜单项，画面上不再堆两个按钮。
         val gear = android.widget.ImageButton(this).apply {
             setImageResource(R.drawable.ic_settings)
             imageTintList = android.content.res.ColorStateList.valueOf(palette.title)
@@ -244,8 +282,9 @@ class CarlinkHostActivity : com.hpplay.LanguageAwareActivity() {
                 setStroke(dp(1), palette.cardBorder)
             }
             contentDescription = getString(R.string.settings_open)
+            visibility = View.GONE
             setOnClickListener { openSettings() }
-            // 长按进入 CarLink 专属的「投屏界面按钮」设置：两个按钮显示与否 + 像素级位置。
+            // 长按进入 CarLink 专属的悬浮球设置：显示与否 + 尺寸 + 像素位置。
             setOnLongClickListener {
                 com.hpplay.SessionLogger.log("carlink", "open overlay settings (gear long-press)")
                 startActivity(
@@ -520,6 +559,8 @@ class CarlinkHostActivity : com.hpplay.LanguageAwareActivity() {
 
     override fun onPause() {
         statusRailView?.stop()
+        // 菜单不能挂在后台：回到本页重新点球展开即可。
+        hideOverlayMenu()
         super.onPause()
     }
 
@@ -906,11 +947,32 @@ class CarlinkHostActivity : com.hpplay.LanguageAwareActivity() {
         if (y < 0 || overlayBasisH <= 0) y
         else (y.toFloat() * overlayPanelH / overlayBasisH).roundToInt()
 
+    /** [scaledX]/[scaledY] 的逆运算：把当前窗口像素换算回「基准分辨率」像素再落盘。 */
+    private fun unscaledX(x: Int): Int =
+        if (overlayBasisW <= 0 || overlayPanelW <= 0) x
+        else (x.toFloat() * overlayBasisW / overlayPanelW).roundToInt()
+
+    private fun unscaledY(y: Int): Int =
+        if (overlayBasisH <= 0 || overlayPanelH <= 0) y
+        else (y.toFloat() * overlayBasisH / overlayPanelH).roundToInt()
+
+    /** 球在屏幕内（左上角 0..面板-球径），拖到边缘也不会被拖出画面。 */
+    private fun clampX(x: Int): Int =
+        x.coerceIn(0, (overlayPanelW - overlayBallSizePx).coerceAtLeast(0))
+
+    private fun clampY(y: Int): Int =
+        y.coerceIn(0, (overlayPanelH - overlayBallSizePx).coerceAtLeast(0))
+
+    private fun defaultBallX(size: Int): Int =
+        (overlayPanelW - dp(16) - size).coerceAtLeast(0)
+
+    private fun defaultBallY(size: Int): Int =
+        ((overlayPanelH - size) / 2).coerceAtLeast(0)
+
     /**
-     * 应用「投屏界面按钮」设置：显隐 + 像素级位置。
+     * 应用「投屏悬浮球」设置：显示与否、球径、位置（基准分辨率像素 → 当前窗口像素）。
      *
-     * 两件事分开：**显示与否**只看用户在设置里的开关（连接成功后才有意义），
-     * **位置**如果用户填了绝对像素就用像素，没填（-1）就回落到内置 dp 布局。
+     * 球只在连接成功后出现；没连上时设置入口是等待页的齿轮（连上后它自动让位给球）。
      * 每次回到本页（onResume）都会重算，用户在设置里改完不必重启投屏。
      */
     private fun applyOverlayPrefs() {
@@ -922,44 +984,207 @@ class CarlinkHostActivity : com.hpplay.LanguageAwareActivity() {
         val basis = overlay.basis(overlayPanelW, overlayPanelH)
         overlayBasisW = basis.first
         overlayBasisH = basis.second
-        exitLinkButton?.let { exit ->
-            val lp = exit.layoutParams as? FrameLayout.LayoutParams ?: return@let
-            if (overlay.exitX >= 0) {
-                lp.gravity = Gravity.TOP or Gravity.START
-                lp.leftMargin = scaledX(overlay.exitX)
-                lp.marginStart = 0
-                lp.rightMargin = 0
-            } else {
-                lp.gravity = Gravity.TOP or Gravity.START
-                lp.leftMargin = dp(16)
-                lp.marginStart = dp(16)
+
+        // 等待页齿轮：连上后隐藏（此时由悬浮球提供「设置」）。
+        settingsGearButton?.visibility = if (videoReady) View.GONE else View.VISIBLE
+
+        val ball = overlayBallView ?: return
+        val size = dp(overlay.sanitizedSizeDp())
+        if (size != overlayBallSizePx) {
+            // 用户在设置里改了球径：球和球内文字一起放大/缩小。
+            overlayBallSizePx = size
+            (ball.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.width = size
+                lp.height = size
+                ball.layoutParams = lp
             }
-            lp.topMargin = if (overlay.exitY >= 0) scaledY(overlay.exitY) else dp(14)
-            exit.layoutParams = lp
-            val visible = videoReady && overlay.showExit
-            exit.visibility = if (visible) View.VISIBLE else View.GONE
+            (ball.getChildAt(0) as? TextView)?.textSize =
+                (overlay.sanitizedSizeDp() / 3).toFloat()
         }
-        settingsGearButton?.let { gear ->
-            val lp = gear.layoutParams as? FrameLayout.LayoutParams ?: return@let
-            if (overlay.settingsX >= 0) {
-                // 用户给了绝对像素：改成「距屏幕左侧 X」定位，右对齐偏移全部清零。
-                lp.gravity = Gravity.TOP or Gravity.START
-                lp.leftMargin = scaledX(overlay.settingsX)
-                lp.marginStart = 0
-                lp.marginEnd = 0
-                lp.rightMargin = 0
-            } else {
-                // 默认：右上角第二行（距右侧 16dp）。
-                lp.gravity = Gravity.TOP or Gravity.END
-                lp.leftMargin = 0
-                lp.marginStart = 0
-                lp.marginEnd = dp(16)
+        val lp = ball.layoutParams as? FrameLayout.LayoutParams
+        if (lp != null) {
+            lp.gravity = Gravity.TOP or Gravity.START
+            lp.leftMargin = clampX(
+                if (overlay.ballX >= 0) scaledX(overlay.ballX) else defaultBallX(size),
+            )
+            lp.topMargin = clampY(
+                if (overlay.ballY >= 0) scaledY(overlay.ballY) else defaultBallY(size),
+            )
+            ball.layoutParams = lp
+        }
+        val visible = videoReady && overlay.showBall && overlay.menuHasAnyItem
+        ball.visibility = if (visible) View.VISIBLE else View.GONE
+        if (!visible) hideOverlayMenu()
+    }
+
+    /** 收菜单（连同自动收起计时一起取消）。 */
+    private fun hideOverlayMenu() {
+        overlayHandler.removeCallbacks(hideOverlayMenuRunnable)
+        overlayMenuView?.visibility = View.GONE
+    }
+
+    private fun toggleOverlayMenu() {
+        val menu = overlayMenuView ?: return
+        if (menu.visibility == View.VISIBLE) hideOverlayMenu() else showOverlayMenu()
+    }
+
+    /**
+     * 展开「退出 / 设置 / 返回主页面」。按用户开关逐项组装，落位在球旁边：
+     * 右边放不下就翻到左边，竖直方向夹在屏幕内。
+     */
+    private fun showOverlayMenu() {
+        val menu = overlayMenuView ?: return
+        val ball = overlayBallView ?: return
+        val overlay = com.hpplay.CarlinkOverlayPrefs.load(this)
+        menu.removeAllViews()
+        val rowHeight = dp(OVERLAY_MENU_ROW_HEIGHT_DP)
+        fun addRow(label: String, action: () -> Unit) {
+            menu.addView(
+                overlayMenuRow(label, action),
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, rowHeight),
+            )
+        }
+        if (overlay.showExit) addRow(getString(R.string.cast_exit_link)) { exitProjection() }
+        if (overlay.showSettings) addRow(getString(R.string.settings_open)) { openSettings() }
+        if (overlay.showHome) addRow(getString(R.string.cast_back_home)) { backToHomeScreen() }
+        if (menu.childCount == 0) return
+
+        val ballLp = ball.layoutParams as? FrameLayout.LayoutParams ?: return
+        val menuW = dp(OVERLAY_MENU_WIDTH_DP)
+        val menuH = menu.childCount * rowHeight + dp(12)
+        val gap = dp(10)
+        var left = ballLp.leftMargin - menuW - gap
+        if (left < 0) left = ballLp.leftMargin + overlayBallSizePx + gap
+        left = left.coerceIn(0, (overlayPanelW - menuW).coerceAtLeast(0))
+        val top = ballLp.topMargin.coerceIn(0, (overlayPanelH - menuH).coerceAtLeast(0))
+        menu.layoutParams = FrameLayout.LayoutParams(
+            menuW,
+            menuH,
+            Gravity.TOP or Gravity.START,
+        ).apply {
+            leftMargin = left
+            topMargin = top
+        }
+        menu.visibility = View.VISIBLE
+        menu.bringToFront()
+        overlayHandler.removeCallbacks(hideOverlayMenuRunnable)
+        overlayHandler.postDelayed(hideOverlayMenuRunnable, OVERLAY_MENU_AUTO_HIDE_MILLIS)
+    }
+
+    private fun overlayMenuRow(label: String, action: () -> Unit): TextView =
+        TextView(this).apply {
+            text = label
+            setTextColor(palette.text)
+            textSize = 14f
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(16), 0)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                hideOverlayMenu()
+                com.hpplay.SessionLogger.log("carlink", "overlay menu: $label")
+                action()
             }
-            lp.topMargin = if (overlay.settingsY >= 0) scaledY(overlay.settingsY) else dp(72)
-            gear.layoutParams = lp
-            val visible = videoReady && overlay.showSettings
-            gear.visibility = if (visible) View.VISIBLE else View.GONE
         }
+
+    /**
+     * 球的触摸：拖动改位置、轻点展开菜单、长按直接进设置。
+     *
+     * 拖动期间只改 layoutParams，松手才落盘（每帧写 SharedPreferences 会卡）。
+     * 落盘写的是**基准分辨率**像素，所以换了车机分辨率后球还落在同一相对位置。
+     */
+    private fun attachBallTouch(ball: View) {
+        val slop = dp(8)
+        var downRawX = 0f
+        var downRawY = 0f
+        var startLeft = 0
+        var startTop = 0
+        var dragging = false
+        ball.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    val lp = v.layoutParams as? FrameLayout.LayoutParams
+                    startLeft = lp?.leftMargin ?: 0
+                    startTop = lp?.topMargin ?: 0
+                    dragging = false
+                    v.alpha = 1f
+                    true
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - downRawX).roundToInt()
+                    val dy = (event.rawY - downRawY).roundToInt()
+                    if (!dragging && kotlin.math.abs(dx) + kotlin.math.abs(dy) > slop) {
+                        dragging = true
+                        // 一开始拖就把菜单收起，免得菜单跟着球乱跑。
+                        hideOverlayMenu()
+                    }
+                    if (dragging) {
+                        val lp = v.layoutParams as? FrameLayout.LayoutParams
+                        if (lp != null) {
+                            lp.leftMargin = clampX(startLeft + dx)
+                            lp.topMargin = clampY(startTop + dy)
+                            v.layoutParams = lp
+                        }
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    val lp = v.layoutParams as? FrameLayout.LayoutParams
+                    if (dragging) {
+                        if (event.actionMasked == android.view.MotionEvent.ACTION_UP && lp != null) {
+                            val bx = unscaledX(lp.leftMargin)
+                            val by = unscaledY(lp.topMargin)
+                            com.hpplay.CarlinkOverlayPrefs.saveBallPosition(this, bx, by)
+                            com.hpplay.SessionLogger.log(
+                                "carlink",
+                                "overlay ball moved to ($bx,$by) basis ${overlayBasisW}x${overlayBasisH}",
+                            )
+                        }
+                    } else if (event.actionMasked == android.view.MotionEvent.ACTION_UP) {
+                        val held = event.eventTime - event.downTime
+                        if (held >= android.view.ViewConfiguration.getLongPressTimeout()) {
+                            com.hpplay.SessionLogger.log(
+                                "carlink",
+                                "overlay ball long-press -> overlay settings",
+                            )
+                            hideOverlayMenu()
+                            startActivity(
+                                Intent(
+                                    this@CarlinkHostActivity,
+                                    CarlinkOverlaySettingsActivity::class.java,
+                                ),
+                            )
+                        } else {
+                            toggleOverlayMenu()
+                        }
+                    }
+                    dragging = false
+                    v.alpha = 0.92f
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    /**
+     * 回车机主页面（桌面）：投屏链路不断，只是把投屏页退到后台，让 Launcher 浮上来。
+     * 和「退出」的区别就在这里——退出会断开手机连接并回协议选择页。
+     */
+    private fun backToHomeScreen() {
+        com.hpplay.SessionLogger.log("carlink", "overlay menu: back to home screen")
+        hideOverlayMenu()
+        runCatching {
+            startActivity(
+                Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_HOME)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.onFailure { Log.w(tag, "back to home failed: ${it.message}") }
+        moveTaskToBack(true)
     }
 
     /**
@@ -1509,5 +1734,9 @@ class CarlinkHostActivity : com.hpplay.LanguageAwareActivity() {
         private const val LAN_WIFI_RETRY_MILLIS = 1_200L
         private const val MODE_AP = 0
         private const val MODE_LAN = 1
+        /** 悬浮球展开菜单：宽度 / 每项高度 / 自动收起时间。 */
+        private const val OVERLAY_MENU_WIDTH_DP = 150
+        private const val OVERLAY_MENU_ROW_HEIGHT_DP = 44
+        private const val OVERLAY_MENU_AUTO_HIDE_MILLIS = 8_000L
     }
 }

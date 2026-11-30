@@ -3,42 +3,68 @@ package com.hpplay
 import android.content.Context
 
 /**
- * CarLink 投屏界面上两个悬浮按钮（「退出」/「设置」）的显示与像素级位置。
+ * CarLink 投屏界面上那一颗**悬浮球**的配置。
  *
- * 参考 APK（Wcast 互联 / ICCOA）在连接成功后会在投屏画面上叠一层最小控件：左上「退出」、
- * 右上「设置」。不同车机的屏幕尺寸、状态栏高度、内饰遮挡都不一样，所以这里把「显示不显示」
- * 和「落在哪个像素」都做成用户可调项，而不是写死 dp。
+ * 之前这里是两个独立按钮（左上「退出」、右上「设置」），各自存一套绝对像素坐标。问题是：
+ *  - 两个按钮各占一块屏幕，车里本来就没多少余量；
+ *  - 想换位置得先想清楚"这是哪一个按钮的坐标"，用户很容易填错；
+ *  - 想再加一个动作（比如「返回主页面」）就得再加一套坐标。
+ *
+ * 现在统一成一颗球：**球本身可拖到任意位置**，点一下展开菜单，菜单里放
+ * 「退出」「设置」「返回主页面」三项（各自可单独关闭）。每台车机只需要记住**一个点**。
  *
  * 约定：
- *  - [AUTO]（-1）表示用宿主内置的默认位置（退出在左上、设置在右上第二行）；
- *  - 其余值就是**坐标基准分辨率下的绝对像素**（基准是 [Overlay.basisWidth]/[Overlay.basisHeight]，
- *    未设置时等于宿主当前窗口尺寸）。基准与当前画面尺寸不一致时，宿主按比例换算后再落位，
- *    这样 1280×720 的存档换到 1920×1080 的机子上不会跑到屏幕外。
+ *  - [AUTO]（-1）表示跟随宿主默认位置（右侧竖直居中）；其余值是**坐标基准分辨率下的绝对像素**
+ *    （球的左上角）。基准是 [Overlay.basisWidth]/[Overlay.basisHeight]，未设置时等于宿主当前窗口尺寸；
+ *    基准与当前画面尺寸不一致时按比例换算，1280×720 的存档换到 1920×1080 上不会跑到屏幕外。
+ *  - 老版本存档（`exit_x/exit_y`、`show_exit`、`show_settings`）在 [load] 里做迁移，
+ *    升级后不会突然变成"没有按钮也没法调"。
  */
 object CarlinkOverlayPrefs {
 
     private const val FILE = "carlink_overlay"
-    private const val KEY_SHOW_EXIT = "show_exit"
-    private const val KEY_SHOW_SETTINGS = "show_settings"
-    private const val KEY_EXIT_X = "exit_x"
-    private const val KEY_EXIT_Y = "exit_y"
-    private const val KEY_SETTINGS_X = "settings_x"
-    private const val KEY_SETTINGS_Y = "settings_y"
+    private const val KEY_BALL = "ball_show"
+    private const val KEY_BALL_X = "ball_x"
+    private const val KEY_BALL_Y = "ball_y"
+    private const val KEY_BALL_SIZE = "ball_size_dp"
+    private const val KEY_MENU_EXIT = "menu_exit"
+    private const val KEY_MENU_SETTINGS = "menu_settings"
+    private const val KEY_MENU_HOME = "menu_home"
     private const val KEY_BASIS_W = "basis_w"
     private const val KEY_BASIS_H = "basis_h"
     private const val KEY_STREAM_W = "stream_w"
     private const val KEY_STREAM_H = "stream_h"
 
-    /** 位置未设置：跟随宿主默认布局。 */
+    /** 老版本键名，仅用于一次性迁移。 */
+    private const val LEGACY_SHOW_EXIT = "show_exit"
+    private const val LEGACY_SHOW_SETTINGS = "show_settings"
+    private const val LEGACY_EXIT_X = "exit_x"
+    private const val LEGACY_EXIT_Y = "exit_y"
+    private const val LEGACY_SETTINGS_X = "settings_x"
+    private const val LEGACY_SETTINGS_Y = "settings_y"
+
+    /** 位置未设置：跟随宿主默认布局（右侧竖直居中）。 */
     const val AUTO = -1
 
+    /** 球直径的允许范围（dp），设置页按这个区间夹取。 */
+    const val MIN_SIZE_DP = 36
+    const val MAX_SIZE_DP = 96
+    const val DEFAULT_SIZE_DP = 56
+
     data class Overlay(
-        val showExit: Boolean,
-        val showSettings: Boolean,
-        val exitX: Int,
-        val exitY: Int,
-        val settingsX: Int,
-        val settingsY: Int,
+        /** 连接成功后是否显示这颗悬浮球（关掉就只剩手势入口）。 */
+        val showBall: Boolean = true,
+        /** 球左上角 X（基准分辨率像素；[AUTO] = 默认右侧居中）。 */
+        val ballX: Int = AUTO,
+        val ballY: Int = AUTO,
+        /** 球直径（dp）。 */
+        val ballSizeDp: Int = DEFAULT_SIZE_DP,
+        /** 菜单项：退出（断开投屏并回协议选择页）。 */
+        val showExit: Boolean = true,
+        /** 菜单项：设置（打开共享设置页）。 */
+        val showSettings: Boolean = true,
+        /** 菜单项：返回主页面（回到车机桌面，投屏保持连接）。 */
+        val showHome: Boolean = true,
         /** 坐标基准分辨率；0 表示未设置，按宿主当前窗口尺寸解释。 */
         val basisWidth: Int = 0,
         val basisHeight: Int = 0,
@@ -46,11 +72,11 @@ object CarlinkOverlayPrefs {
         val streamWidth: Int = 0,
         val streamHeight: Int = 0,
     ) {
-        /** 退出按钮是否给了绝对坐标。 */
-        val exitHasPosition: Boolean get() = exitX != AUTO || exitY != AUTO
+        /** 球是否给了绝对坐标。 */
+        val ballHasPosition: Boolean get() = ballX != AUTO || ballY != AUTO
 
-        /** 设置按钮是否给了绝对坐标。 */
-        val settingsHasPosition: Boolean get() = settingsX != AUTO || settingsY != AUTO
+        /** 菜单里至少留一项，否则球点开就是空的。 */
+        val menuHasAnyItem: Boolean get() = showExit || showSettings || showHome
 
         /** 坐标基准：存过就用存的，没存过就等于当前画面尺寸（兼容老存档）。 */
         fun basis(panelWidth: Int, panelHeight: Int): Pair<Int, Int> =
@@ -59,17 +85,28 @@ object CarlinkOverlayPrefs {
             } else {
                 panelWidth.coerceAtLeast(1) to panelHeight.coerceAtLeast(1)
             }
+
+        /** 夹到允许区间，避免存档里的脏值把球做成一个点或铺满半屏。 */
+        fun sanitizedSizeDp(): Int = ballSizeDp.coerceIn(MIN_SIZE_DP, MAX_SIZE_DP)
     }
 
     fun load(context: Context): Overlay {
         val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        // 迁移：老版本用两个开关 + 两个按钮坐标。只要有一路是开的，就保留一颗球；
+        // 坐标取老「退出」按钮的位置（旧默认在左上，现在默认右侧居中，但位置是用户可拖的）。
+        val legacyExit = prefs.getBoolean(LEGACY_SHOW_EXIT, true)
+        val legacySettings = prefs.getBoolean(LEGACY_SHOW_SETTINGS, true)
+        val legacyX = prefs.getInt(LEGACY_EXIT_X, prefs.getInt(LEGACY_SETTINGS_X, AUTO))
+        val legacyY = prefs.getInt(LEGACY_EXIT_Y, prefs.getInt(LEGACY_SETTINGS_Y, AUTO))
         return Overlay(
-            showExit = prefs.getBoolean(KEY_SHOW_EXIT, true),
-            showSettings = prefs.getBoolean(KEY_SHOW_SETTINGS, true),
-            exitX = prefs.getInt(KEY_EXIT_X, AUTO),
-            exitY = prefs.getInt(KEY_EXIT_Y, AUTO),
-            settingsX = prefs.getInt(KEY_SETTINGS_X, AUTO),
-            settingsY = prefs.getInt(KEY_SETTINGS_Y, AUTO),
+            showBall = prefs.getBoolean(KEY_BALL, legacyExit || legacySettings),
+            ballX = prefs.getInt(KEY_BALL_X, legacyX),
+            ballY = prefs.getInt(KEY_BALL_Y, legacyY),
+            ballSizeDp = prefs.getInt(KEY_BALL_SIZE, DEFAULT_SIZE_DP)
+                .coerceIn(MIN_SIZE_DP, MAX_SIZE_DP),
+            showExit = prefs.getBoolean(KEY_MENU_EXIT, legacyExit),
+            showSettings = prefs.getBoolean(KEY_MENU_SETTINGS, legacySettings),
+            showHome = prefs.getBoolean(KEY_MENU_HOME, true),
             basisWidth = prefs.getInt(KEY_BASIS_W, 0),
             basisHeight = prefs.getInt(KEY_BASIS_H, 0),
             streamWidth = prefs.getInt(KEY_STREAM_W, 0),
@@ -79,12 +116,13 @@ object CarlinkOverlayPrefs {
 
     fun save(context: Context, overlay: Overlay) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
-            .putBoolean(KEY_SHOW_EXIT, overlay.showExit)
-            .putBoolean(KEY_SHOW_SETTINGS, overlay.showSettings)
-            .putInt(KEY_EXIT_X, overlay.exitX)
-            .putInt(KEY_EXIT_Y, overlay.exitY)
-            .putInt(KEY_SETTINGS_X, overlay.settingsX)
-            .putInt(KEY_SETTINGS_Y, overlay.settingsY)
+            .putBoolean(KEY_BALL, overlay.showBall)
+            .putInt(KEY_BALL_X, overlay.ballX)
+            .putInt(KEY_BALL_Y, overlay.ballY)
+            .putInt(KEY_BALL_SIZE, overlay.ballSizeDp.coerceIn(MIN_SIZE_DP, MAX_SIZE_DP))
+            .putBoolean(KEY_MENU_EXIT, overlay.showExit)
+            .putBoolean(KEY_MENU_SETTINGS, overlay.showSettings)
+            .putBoolean(KEY_MENU_HOME, overlay.showHome)
             .putInt(KEY_BASIS_W, overlay.basisWidth)
             .putInt(KEY_BASIS_H, overlay.basisHeight)
             .putInt(KEY_STREAM_W, overlay.streamWidth)
@@ -92,17 +130,14 @@ object CarlinkOverlayPrefs {
             .apply()
     }
 
-    fun saveExitPosition(context: Context, x: Int, y: Int) {
+    /**
+     * 投屏页拖动结束后直接落盘球位（不整份重写，避免把设置页手里那份旧值写回去）。
+     * 坐标是基准分辨率下的像素。
+     */
+    fun saveBallPosition(context: Context, x: Int, y: Int) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_EXIT_X, x)
-            .putInt(KEY_EXIT_Y, y)
-            .apply()
-    }
-
-    fun saveSettingsPosition(context: Context, x: Int, y: Int) {
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_SETTINGS_X, x)
-            .putInt(KEY_SETTINGS_Y, y)
+            .putInt(KEY_BALL_X, x)
+            .putInt(KEY_BALL_Y, y)
             .apply()
     }
 
@@ -118,18 +153,19 @@ object CarlinkOverlayPrefs {
             .apply()
     }
 
-    /** 恢复默认：两个按钮都显示，位置回落到宿主默认布局，坐标基准清掉（按当前画面解释）。 */
+    /** 恢复默认：显示球、三项菜单都开、球回落到默认位置、尺寸回落默认值，基准清掉。 */
     fun reset(context: Context) {
         val current = load(context)
         save(
             context,
             Overlay(
+                showBall = true,
+                ballX = AUTO,
+                ballY = AUTO,
+                ballSizeDp = DEFAULT_SIZE_DP,
                 showExit = true,
                 showSettings = true,
-                exitX = AUTO,
-                exitY = AUTO,
-                settingsX = AUTO,
-                settingsY = AUTO,
+                showHome = true,
                 streamWidth = current.streamWidth,
                 streamHeight = current.streamHeight,
             ),

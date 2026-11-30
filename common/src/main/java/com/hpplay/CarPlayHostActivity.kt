@@ -3645,15 +3645,26 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
      * everyday housekeeping switches (debug logs, open system Bluetooth) and the destructive exit.
      */
     /**
-     * 共享设置宿主里的「投屏界面按钮」分类：CarPlay / CarLife / CarLink 三种页签下都会显示。
-     * 内容取自 CarlinkOverlayPrefs：连接成功后「退出」「设置」两个悬浮按钮是否出现，
-     * 以及两个按钮的绝对像素位置（AUTO=-1 表示跟随宿主默认布局）。
+     * 共享设置宿主里的「投屏悬浮球」分类：CarPlay / CarLife / CarLink 三种页签下都会显示。
+     * 内容取自 CarlinkOverlayPrefs：连接成功后那颗悬浮球是否出现、菜单里放哪几项，
+     * 以及球的绝对像素位置 / 球径（AUTO=-1 表示跟随宿主默认布局）。
      */
     private fun buildOverlayCategory(): View {
         val rows = SettingsRows(this, palette)
         val body = settingsBody()
         val overlay = com.hpplay.CarlinkOverlayPrefs.load(this)
         body.addView(rows.section(getString(R.string.settings_overlay_section), listOf(
+            rows.switch(
+                labelText = getString(R.string.settings_overlay_show_ball),
+                description = getString(R.string.settings_overlay_show_ball_desc),
+                checked = overlay.showBall,
+            ) { checked ->
+                com.hpplay.CarlinkOverlayPrefs.save(
+                    this,
+                    com.hpplay.CarlinkOverlayPrefs.load(this).copy(showBall = checked),
+                )
+                appendLog("overlay: floating ball " + (if (checked) "shown" else "hidden"))
+            },
             rows.switch(
                 labelText = getString(R.string.settings_overlay_show_exit),
                 description = getString(R.string.settings_overlay_show_exit_desc),
@@ -3663,7 +3674,7 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
                     this,
                     com.hpplay.CarlinkOverlayPrefs.load(this).copy(showExit = checked),
                 )
-                appendLog("overlay: exit button " + (if (checked) "shown" else "hidden"))
+                appendLog("overlay: menu exit " + (if (checked) "shown" else "hidden"))
             },
             rows.switch(
                 labelText = getString(R.string.settings_overlay_show_settings),
@@ -3674,7 +3685,18 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
                     this,
                     com.hpplay.CarlinkOverlayPrefs.load(this).copy(showSettings = checked),
                 )
-                appendLog("overlay: settings button " + (if (checked) "shown" else "hidden"))
+                appendLog("overlay: menu settings " + (if (checked) "shown" else "hidden"))
+            },
+            rows.switch(
+                labelText = getString(R.string.settings_overlay_show_home),
+                description = getString(R.string.settings_overlay_show_home_desc),
+                checked = overlay.showHome,
+            ) { checked ->
+                com.hpplay.CarlinkOverlayPrefs.save(
+                    this,
+                    com.hpplay.CarlinkOverlayPrefs.load(this).copy(showHome = checked),
+                )
+                appendLog("overlay: menu home " + (if (checked) "shown" else "hidden"))
             },
             rows.action(
                 labelText = getString(R.string.settings_overlay_adjust),
@@ -3694,7 +3716,7 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
                         label = getString(R.string.settings_overlay_reset),
                     ) {
                         com.hpplay.CarlinkOverlayPrefs.reset(this)
-                        appendLog("overlay: positions reset to host defaults")
+                        appendLog("overlay: ball reset to defaults")
                     },
                 ),
             ),

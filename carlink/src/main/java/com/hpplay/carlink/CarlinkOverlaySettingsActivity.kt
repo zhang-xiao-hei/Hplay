@@ -18,33 +18,38 @@ import android.widget.TextView
 import com.hpplay.CarlinkOverlayPrefs
 
 /**
- * CarLink 投屏界面按钮设置：连接成功后是否出现「退出」/「设置」，以及两个按钮的像素级位置。
+ * CarLink 投屏悬浮球设置。
  *
- * 为什么单独一个页面：设置主页由公共设置宿主统一渲染，而这块配置只在 CarLink 投屏时才有意义，
- * 单独成页既能让用户在投屏时（长按右上角设置齿轮）随时调，也能给现场工程师提供
- * "填像素坐标 / 拖动预览"两种对齐手段 —— 不同车机的屏幕分辨率、状态栏高度、内饰遮挡都不一样，
- * 用 dp 写死必然对不齐。
+ * 投屏画面上现在只有**一颗球**：点一下展开「退出 / 设置 / 返回主页面」，长按进本页，
+ * 按住可以拖到任意位置。这里负责三件事：
+ *  1. 球要不要显示、球里放哪几个菜单项；
+ *  2. 球多大（小屏车机可以调小，少挡画面）；
+ *  3. 球落在哪个像素 + 这个像素按哪个分辨率解释。
+ *
+ * 为什么单独成页：设置主页由公共设置宿主统一渲染，而"球在哪"这种像素级对齐只有真机才调得准。
+ * 不同车机的面板分辨率、状态栏高度、内饰遮挡都不一样，所以这里同时给「拖动预览」和
+ * 「直接填坐标 + 坐标基准」两条路——1280×720 存的位置换到 1920×1080 上会按比例换算，不会跑出屏幕。
  */
 class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
 
     private lateinit var prefs: CarlinkOverlayPrefs.Overlay
     private lateinit var footer: TextView
 
-    private lateinit var showExitSwitch: Switch
-    private lateinit var showSettingsSwitch: Switch
-    private lateinit var exitXField: EditText
-    private lateinit var exitYField: EditText
-    private lateinit var settingsXField: EditText
-    private lateinit var settingsYField: EditText
+    private lateinit var showBallSwitch: Switch
+    private lateinit var menuExitSwitch: Switch
+    private lateinit var menuSettingsSwitch: Switch
+    private lateinit var menuHomeSwitch: Switch
+    private lateinit var ballXField: EditText
+    private lateinit var ballYField: EditText
 
     private lateinit var preview: FrameLayout
     private lateinit var previewLabel: TextView
+    private lateinit var ballChip: TextView
     private lateinit var basisLabel: TextView
     private lateinit var streamLabel: TextView
     private lateinit var basisWField: EditText
     private lateinit var basisHField: EditText
-    private lateinit var exitChip: TextView
-    private lateinit var settingsChip: TextView
+    private lateinit var sizeRow: LinearLayout
     private var previewWidth = 0
     private var previewHeight = 0
     private var screenWidth = 1
@@ -94,53 +99,108 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "投屏界面按钮"
+            text = getString(R.string.settings_ball_title)
             setTextColor(textColor)
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
         })
         root.addView(TextView(this).apply {
-            text = "连接成功后，CarLink 投屏画面上会叠这两个小按钮。位置按下方「坐标基准」" +
-                "的绝对像素计（左上角为 0,0），留空或填 -1 表示跟随默认布局。"
+            text = getString(R.string.settings_ball_subtitle)
             setTextColor(subColor)
             textSize = 13f
             setLineSpacing(dp(3).toFloat(), 1f)
             setPadding(0, dp(8), 0, dp(14))
         })
 
-        // 1. 开关
-        val switchCard = card()
+        // 1. 显示 + 菜单项
+        val showCard = card()
+        val showRow = switchRow(
+            getString(R.string.settings_overlay_show_ball),
+            getString(R.string.settings_overlay_show_ball_desc),
+            prefs.showBall,
+        ) { checked ->
+            prefs = prefs.copy(showBall = checked)
+            persist()
+            applyPreview()
+        }
+        showBallSwitch = showRow.second
+        showCard.addView(showRow.first)
+        showCard.addView(divider())
         val exitRow = switchRow(
-            "连接成功后显示「退出」按钮",
-            "点击断开投屏并回到协议选择页",
+            getString(R.string.settings_overlay_show_exit),
+            getString(R.string.settings_overlay_show_exit_desc),
             prefs.showExit,
         ) { checked ->
             prefs = prefs.copy(showExit = checked)
             persist()
             applyPreview()
         }
-        showExitSwitch = exitRow.second
-        switchCard.addView(exitRow.first)
-        switchCard.addView(divider())
+        menuExitSwitch = exitRow.second
+        showCard.addView(exitRow.first)
+        showCard.addView(divider())
         val settingsRow = switchRow(
-            "连接成功后显示「设置」按钮",
-            "打开共享设置页；长按它进入本页",
+            getString(R.string.settings_overlay_show_settings),
+            getString(R.string.settings_overlay_show_settings_desc),
             prefs.showSettings,
         ) { checked ->
             prefs = prefs.copy(showSettings = checked)
             persist()
             applyPreview()
         }
-        showSettingsSwitch = settingsRow.second
-        switchCard.addView(settingsRow.first)
-        root.addView(switchCard)
+        menuSettingsSwitch = settingsRow.second
+        showCard.addView(settingsRow.first)
+        showCard.addView(divider())
+        val homeRow = switchRow(
+            getString(R.string.settings_overlay_show_home),
+            getString(R.string.settings_overlay_show_home_desc),
+            prefs.showHome,
+        ) { checked ->
+            prefs = prefs.copy(showHome = checked)
+            persist()
+            applyPreview()
+        }
+        menuHomeSwitch = homeRow.second
+        showCard.addView(homeRow.first)
+        root.addView(showCard)
 
-        // 2. 预览（可直接拖动）
-        root.addView(sectionTitle("拖动预览（松手即保存）"))
+        // 2. 球径
+        root.addView(sectionTitle(getString(R.string.settings_ball_size)))
+        val sizeCard = card()
+        sizeCard.addView(TextView(this).apply {
+            text = getString(R.string.settings_ball_size_desc)
+            setTextColor(subColor)
+            textSize = 12f
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(0, dp(12), 0, dp(4))
+        })
+        sizeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, dp(10))
+        }
+        listOf(40, 48, 56, 64, 72).forEach { size ->
+            sizeRow.addView(presetButton("${size}dp") {
+                prefs = prefs.copy(ballSizeDp = size)
+                persist()
+                syncSizeButtons()
+                applyPreview()
+            }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
+        }
+        sizeCard.addView(sizeRow)
+        root.addView(sizeCard)
+
+        // 3. 预览（可直接拖动球）
+        root.addView(sectionTitle(getString(R.string.settings_ball_position)))
+        root.addView(TextView(this).apply {
+            text = getString(R.string.settings_ball_position_desc)
+            setTextColor(subColor)
+            textSize = 12f
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(dp(4), 0, 0, dp(6))
+        })
         preview = FrameLayout(this).apply {
             setBackgroundDrawable(rounded(card, 14, border))
             previewLabel = TextView(this@CarlinkOverlaySettingsActivity).apply {
-                text = "坐标基准 ${basisW()}x${basisH()}px"
+                text = getString(R.string.settings_ball_preview_hint)
                 setTextColor(subColor)
                 textSize = 11f
                 setPadding(dp(12), dp(10), 0, 0)
@@ -150,46 +210,63 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
         root.addView(preview, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(220),
         ).apply { topMargin = dp(6) })
-        exitChip = chip("退出", accent).also { preview.addView(it) }
-        settingsChip = chip("设置", Color.parseColor("#6B7B8C")).also { preview.addView(it) }
-        attachDrag(exitChip, isExit = true)
-        attachDrag(settingsChip, isExit = false)
+        ballChip = chip(getString(R.string.cast_ball_glyph), accent).also { preview.addView(it) }
+        attachDrag(ballChip)
         preview.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
             previewWidth = (r - l)
             previewHeight = (b - t)
             applyPreview()
         }
 
-        // 3. 分辨率基准
-        root.addView(sectionTitle("分辨率基准"))
-        root.addView(buildResolutionCard())
-
         // 4. 像素输入
-        root.addView(sectionTitle("像素坐标"))
+        root.addView(sectionTitle(getString(R.string.settings_ball_title) + " · XY"))
         val posCard = card()
-        exitXField = numberField()
-        exitYField = numberField()
-        settingsXField = numberField()
-        settingsYField = numberField()
-        posCard.addView(inputRow("退出按钮", exitXField, exitYField) {
-            prefs = prefs.copy(
-                exitX = parsed(exitXField, prefs.exitX),
-                exitY = parsed(exitYField, prefs.exitY),
-            )
+        ballXField = numberField()
+        ballYField = numberField()
+        posCard.addView(inputRow(
+            getString(R.string.settings_ball_position),
+            ballXField,
+            ballYField,
+        ) {
+            val x = parsed(ballXField, prefs.ballX)
+            val y = parsed(ballYField, prefs.ballY)
+            prefs = prefs.copy(ballX = x, ballY = y)
             persist(); applyPreview()
         })
         posCard.addView(divider())
-        posCard.addView(inputRow("设置按钮", settingsXField, settingsYField) {
+        val quickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, dp(10))
+        }
+        quickRow.addView(presetButton(getString(R.string.settings_ball_center_right)) {
+            prefs = prefs.copy(ballX = CarlinkOverlayPrefs.AUTO, ballY = CarlinkOverlayPrefs.AUTO)
+            syncFields(); persist(); applyPreview()
+            toast(getString(R.string.settings_ball_center_right))
+        }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+        quickRow.addView(presetButton(getString(R.string.settings_ball_apply)) {
             prefs = prefs.copy(
-                settingsX = parsed(settingsXField, prefs.settingsX),
-                settingsY = parsed(settingsYField, prefs.settingsY),
+                ballX = parsed(ballXField, prefs.ballX),
+                ballY = parsed(ballYField, prefs.ballY),
             )
             persist(); applyPreview()
-        })
+            toast(getString(R.string.settings_ball_saved))
+        }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        posCard.addView(quickRow)
         root.addView(posCard)
 
+        // 5. 坐标基准
+        root.addView(sectionTitle(getString(R.string.settings_ball_basis_title)))
         root.addView(TextView(this).apply {
-            text = "恢复默认：两个按钮都显示，位置回到内置布局"
+            text = getString(R.string.settings_ball_basis_desc)
+            setTextColor(subColor)
+            textSize = 12f
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(dp(4), 0, 0, dp(6))
+        })
+        root.addView(buildResolutionCard())
+
+        root.addView(TextView(this).apply {
+            text = getString(R.string.settings_overlay_reset)
             setTextColor(accent)
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
@@ -197,11 +274,9 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
             setOnClickListener {
                 CarlinkOverlayPrefs.reset(this@CarlinkOverlaySettingsActivity)
                 prefs = CarlinkOverlayPrefs.load(this@CarlinkOverlaySettingsActivity)
-                showExitSwitch.isChecked = prefs.showExit
-                showSettingsSwitch.isChecked = prefs.showSettings
                 syncFields()
                 applyPreview()
-                toast("已恢复默认")
+                toast(getString(R.string.settings_overlay_reset))
             }
         })
 
@@ -218,8 +293,7 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
             setBackgroundColor(bg)
             isFillViewport = true
         }
-        // 底部固定动作栏：以前这一页只能靠「滑块松手即存」隐式保存，也没有返回按钮，
-        // 父页面又是全屏（无系统栏），进去就找不到出口。现在显式给「返回」「保存」。
+        // 底部固定动作栏：父页面是全屏的（没有系统栏），不给显式出口就进得来出不去。
         return FrameLayout(this).apply {
             setBackgroundColor(bg)
             addView(scroll, FrameLayout.LayoutParams(
@@ -234,19 +308,20 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
         }
     }
 
-    /** 底部动作栏：左「返回」（不保存改动，直接退出），右「保存」（写盘并保留在本页）。 */
+    /** 底部动作栏：左「返回」（不保存改动，直接退出），右「保存」（写盘并留在本页）。 */
     private fun buildBottomBar(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(20), dp(10), dp(20), dp(12))
         setBackgroundColor(bg)
-        addView(actionButton("返回", subColor, textColor) { finish() },
-            LinearLayout.LayoutParams(0, dp(46), 1f))
+        addView(actionButton(getString(R.string.settings_ball_back), subColor, textColor) {
+            finish()
+        }, LinearLayout.LayoutParams(0, dp(46), 1f))
         addView(View(this@CarlinkOverlaySettingsActivity).apply { },
             LinearLayout.LayoutParams(dp(12), dp(1)))
-        addView(actionButton("保存", accent, Color.WHITE) {
+        addView(actionButton(getString(R.string.settings_ball_save), accent, Color.WHITE) {
             persist()
-            toast("已保存")
+            toast(getString(R.string.settings_ball_saved))
         }, LinearLayout.LayoutParams(0, dp(46), 1f))
     }
 
@@ -261,12 +336,10 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
             setOnClickListener { onClick() }
         }
 
-    /** 本页要有系统栏：父页面（共享设置宿主）可能按投屏设置隐藏了状态栏/导航栏，
-     *  那样子页面既没有返回键也没有可视出口。这里无条件把两条栏放回来。 */
+    /** 本页要有系统栏：父页面可能按投屏设置隐藏了状态栏/导航栏，那样子页面既没有返回键也没有可视出口。 */
     @Suppress("DEPRECATION")
     private fun restoreSystemBars() {
-        // 这里不用 androidx.core：:carlink 只通过 implementation 依赖 :common，拿不到 androidx.core
-        // 的编译类路径（上一版就是因此编译失败）。平台 API 足够：清掉全屏标志、把系统栏设为可见。
+        // 这里不用 androidx.core：:carlink 拿不到 androidx.core 的编译类路径。平台 API 足够。
         runCatching {
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN)
             window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
@@ -281,11 +354,10 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
     private fun basisH(): Int = if (prefs.basisHeight > 0) prefs.basisHeight else screenHeight
 
     /**
-     * 分辨率基准卡片：当前软件分辨率 / 上次投屏分辨率 / 自定义。
+     * 坐标基准卡片：当前软件分辨率 / 上次投屏分辨率 / 自定义。
      *
-     * 为什么需要它：坐标是屏幕绝对像素，而车机面板分辨率和手机编出来的投屏分辨率常常不同
-     * （1280×720 对 1920×1080）。用一个明确的基准换算，才不会再出现"在预览里拖到右下角、
-     * 实车上跑到屏幕外"。
+     * 车机面板分辨率和手机编出来的投屏分辨率常常不同（1280×720 对 1920×1080）。
+     * 用一个明确的基准换算，才不会出现"在预览里拖到右下角、实车上跑到屏幕外"。
      */
     private fun buildResolutionCard(): View {
         val cardView = card()
@@ -303,18 +375,16 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(10), 0, dp(2))
         }
-        presetRow.addView(presetButton("用当前分辨率") {
-            applyBasis(screenWidth, screenHeight, "坐标基准已设为当前屏幕")
-        }, LinearLayout.LayoutParams(0, dp(42), 1f))
-        presetRow.addView(View(this@CarlinkOverlaySettingsActivity).apply { },
-            LinearLayout.LayoutParams(dp(10), dp(1)))
-        presetRow.addView(presetButton("用上次投屏分辨率") {
+        presetRow.addView(presetButton(getString(R.string.settings_ball_basis_use_current)) {
+            applyBasis(screenWidth, screenHeight, getString(R.string.settings_ball_basis_use_current))
+        }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(8) })
+        presetRow.addView(presetButton(getString(R.string.settings_ball_basis_use_last)) {
             val w = prefs.streamWidth
             val h = prefs.streamHeight
             if (w <= 0 || h <= 0) {
-                toast("还没有投屏记录，先连一次 CarLink")
+                toast(getString(R.string.settings_ball_basis_last) + " -")
             } else {
-                applyBasis(w, h, "坐标基准已设为上次投屏 $w x $h")
+                applyBasis(w, h, getString(R.string.settings_ball_basis_use_last))
             }
         }, LinearLayout.LayoutParams(0, dp(42), 1f))
 
@@ -325,7 +395,7 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(10), 0, dp(12))
             addView(TextView(this@CarlinkOverlaySettingsActivity).apply {
-                text = "自定义"
+                text = getString(R.string.settings_ball_basis_custom)
                 setTextColor(textColor)
                 textSize = 14f
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -338,13 +408,13 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(8))
         }
-        applyRow.addView(presetButton("应用自定义分辨率") {
+        applyRow.addView(presetButton(getString(R.string.settings_ball_basis_apply_custom)) {
             val w = basisWField.text?.toString()?.trim()?.toIntOrNull() ?: 0
             val h = basisHField.text?.toString()?.trim()?.toIntOrNull() ?: 0
             if (w <= 0 || h <= 0) {
-                toast("宽高都要填正整数")
+                toast("W/H")
             } else {
-                applyBasis(w, h, "坐标基准已设为自定义 $w x $h")
+                applyBasis(w, h, getString(R.string.settings_ball_basis_custom) + " $w x $h")
             }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)))
 
@@ -363,19 +433,18 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
         setTextColor(accent)
         textSize = 13f
         typeface = Typeface.DEFAULT_BOLD
-        setPadding(dp(6), 0, dp(6), 0)
+        setPadding(dp(4), 0, dp(4), 0)
         background = rounded(card, 9, border)
         setOnClickListener { onClick() }
     }
 
     /**
-     * 切换坐标基准，并把已有坐标从旧基准等比换算到新基准。
-     *
-     * 不换算的话，改基准会让按钮"跳"到别处：同一组像素在 1280 与 1920 的画面上代表两个位置。
+     * 切换坐标基准，并把已存的球位从旧基准等比换算到新基准。
+     * 不换算的话，改基准会让球"跳"到别处：同一组像素在 1280 与 1920 的画面上代表两个位置。
      */
     private fun applyBasis(width: Int, height: Int, note: String) {
         if (width <= 0 || height <= 0) {
-            toast("分辨率无效")
+            toast(getString(R.string.settings_ball_basis_custom))
             return
         }
         val oldW = basisW()
@@ -385,10 +454,8 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
             else (value.toFloat() * newSpan / oldSpan).toInt()
 
         prefs = prefs.copy(
-            exitX = rescale(prefs.exitX, oldW, width),
-            exitY = rescale(prefs.exitY, oldH, height),
-            settingsX = rescale(prefs.settingsX, oldW, width),
-            settingsY = rescale(prefs.settingsY, oldH, height),
+            ballX = rescale(prefs.ballX, oldW, width),
+            ballY = rescale(prefs.ballY, oldH, height),
             basisWidth = width,
             basisHeight = height,
         )
@@ -400,12 +467,12 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
 
     private fun updateBasisLabels() {
         if (!::basisLabel.isInitialized) return
-        basisLabel.text = "坐标基准 ${basisW()} x ${basisH()} px"
-        streamLabel.text = "当前软件分辨率 ${screenWidth}x${screenHeight}" +
+        basisLabel.text = "${getString(R.string.settings_ball_basis_title)} ${basisW()} x ${basisH()} px"
+        streamLabel.text = "${getString(R.string.settings_ball_basis_current)} ${screenWidth}x$screenHeight" +
             if (prefs.streamWidth > 0 && prefs.streamHeight > 0) {
-                "　上次投屏 ${prefs.streamWidth}x${prefs.streamHeight}"
+                "　${getString(R.string.settings_ball_basis_last)} ${prefs.streamWidth}x${prefs.streamHeight}"
             } else {
-                "　上次投屏 未记录"
+                "　${getString(R.string.settings_ball_basis_last)} -"
             }
         if (::basisWField.isInitialized) {
             basisWField.setText(basisW().toString())
@@ -481,9 +548,9 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
             setTextColor(textColor)
             textSize = 14f
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        addView(smallLabel("X"))
+        addView(smallLabel(getString(R.string.settings_ball_x)))
         addView(xField, LinearLayout.LayoutParams(dp(76), ViewGroup.LayoutParams.WRAP_CONTENT))
-        addView(smallLabel("  Y"))
+        addView(smallLabel("  " + getString(R.string.settings_ball_y)))
         addView(yField, LinearLayout.LayoutParams(dp(76), ViewGroup.LayoutParams.WRAP_CONTENT))
         xField.setOnFocusChangeListener { _, focused -> if (!focused) onCommit() }
         yField.setOnFocusChangeListener { _, focused -> if (!focused) onCommit() }
@@ -505,14 +572,15 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
         setSingleLine(true)
     }
 
+    /** 预览里的那颗球：圆形、居中一个省略号，就是投屏页上的样子。 */
     private fun chip(label: String, color: Int): TextView = TextView(this).apply {
         text = label
+        gravity = Gravity.CENTER
         setTextColor(Color.WHITE)
         textSize = 12f
         typeface = Typeface.DEFAULT_BOLD
-        setPadding(dp(16), dp(8), dp(16), dp(8))
         background = GradientDrawable().apply {
-            cornerRadius = dp(999).toFloat()
+            shape = GradientDrawable.OVAL
             setColor(color)
         }
     }
@@ -525,55 +593,59 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
 
     // ------------------------------------------------------------------ preview
 
-    /** 默认位置（与宿主内置布局一致：退出左上、设置在右上第二行）。 */
-    private fun defaultExitPx(): Pair<Int, Int> = dp(16) to dp(14)
-    private fun defaultSettingsPx(): Pair<Int, Int> = (screenWidth - dp(48) - dp(16)) to dp(72)
+    /** 默认位置：右侧竖直居中（与宿主内置布局一致）。 */
+    private fun defaultBallPx(): Pair<Int, Int> {
+        val size = dp(prefs.sanitizedSizeDp())
+        return (basisW() - size - dp(16)).coerceAtLeast(0) to ((basisH() - size) / 2).coerceAtLeast(0)
+    }
 
     private fun applyPreview() {
         if (previewWidth <= 0 || previewHeight <= 0) return
         if (!::footer.isInitialized) return
-        val (ex, ey) = if (prefs.exitX != CarlinkOverlayPrefs.AUTO || prefs.exitY != CarlinkOverlayPrefs.AUTO) {
-            resolve(prefs.exitX, prefs.exitY, defaultExitPx())
-        } else defaultExitPx()
-        val (sx, sy) = if (prefs.settingsX != CarlinkOverlayPrefs.AUTO || prefs.settingsY != CarlinkOverlayPrefs.AUTO) {
-            resolve(prefs.settingsX, prefs.settingsY, defaultSettingsPx())
-        } else defaultSettingsPx()
-
-        placeChip(exitChip, ex, ey, prefs.showExit)
-        placeChip(settingsChip, sx, sy, prefs.showSettings)
+        val (bx, by) = if (prefs.ballHasPosition) {
+            resolve(prefs.ballX, prefs.ballY, defaultBallPx())
+        } else {
+            defaultBallPx()
+        }
+        placeBall(bx, by, prefs.showBall)
         updateBasisLabels()
-        previewLabel.text = "坐标基准 ${basisW()}x${basisH()}px　预览比例 " +
-            "${"%.2f".format(previewWidth.toFloat() / basisW())}x"
-        footer.text = "基准 ${basisW()}x${basisH()}px：退出 ${ex},${ey}px " +
-            "${if (prefs.showExit) "显示" else "隐藏"}" +
-            "　设置在 ${sx},${sy}px ${if (prefs.showSettings) "显示" else "隐藏"}"
+        previewLabel.text = getString(R.string.settings_ball_basis_title) +
+            " ${basisW()}x${basisH()}px　${"%.2f".format(previewWidth.toFloat() / basisW())}x"
+        val menuCount = listOf(prefs.showExit, prefs.showSettings, prefs.showHome).count { it }
+        footer.text = "$bx,$by px　·　" +
+            (if (prefs.showBall && menuCount > 0) "$menuCount" else "0") + " / 3"
     }
 
     private fun resolve(x: Int, y: Int, fallback: Pair<Int, Int>): Pair<Int, Int> =
         (if (x == CarlinkOverlayPrefs.AUTO) fallback.first else x) to
             (if (y == CarlinkOverlayPrefs.AUTO) fallback.second else y)
 
-    private fun placeChip(chip: View, xPx: Int, yPx: Int, visible: Boolean) {
-        chip.visibility = if (visible) View.VISIBLE else View.GONE
+    private fun placeBall(xPx: Int, yPx: Int, visible: Boolean) {
+        ballChip.visibility = if (visible) View.VISIBLE else View.GONE
         // 预览框代表的是「坐标基准」那一张画布，而不是本页窗口——基准和窗口分辨率可能不同。
         val scaleX = previewWidth.toFloat() / basisW()
         val scaleY = previewHeight.toFloat() / basisH()
-        val lp = (chip.layoutParams as? FrameLayout.LayoutParams
-            ?: FrameLayout.LayoutParams(dp(56), dp(30)))
-        lp.leftMargin = (xPx * scaleX).toInt()
-        lp.topMargin = (yPx * scaleY).toInt()
-        chip.layoutParams = lp
+        val size = (dp(prefs.sanitizedSizeDp()) * scaleX).toInt().coerceAtLeast(dp(18))
+        val lp = (ballChip.layoutParams as? FrameLayout.LayoutParams
+            ?: FrameLayout.LayoutParams(size, size))
+        lp.width = size
+        lp.height = size
+        lp.leftMargin = (xPx * scaleX).toInt().coerceIn(0, (previewWidth - size).coerceAtLeast(0))
+        lp.topMargin = (yPx * scaleY).toInt().coerceIn(0, (previewHeight - size).coerceAtLeast(0))
+        ballChip.layoutParams = lp
+        ballChip.textSize = (prefs.sanitizedSizeDp() * scaleX / 3f).coerceAtLeast(9f)
     }
 
-    /** 预览里拖动 → 反算屏幕像素 → 落盘。 */
-    private fun attachDrag(chip: View, isExit: Boolean) {
+    /** 预览里拖动球 → 反算基准分辨率像素 → 落盘。 */
+    private fun attachDrag(chip: View) {
         var downX = 0f
         var downY = 0f
         var startMarginX = 0
         var startMarginY = 0
         chip.setOnTouchListener { view, event ->
-            val lp = view.layoutParams as FrameLayout.LayoutParams
-            when (event.action) {
+            val lp = view.layoutParams as? FrameLayout.LayoutParams
+            if (lp == null) return@setOnTouchListener false
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
                     downY = event.rawY
@@ -586,23 +658,18 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
                     val scaleX = previewWidth.toFloat() / basisW()
                     val scaleY = previewHeight.toFloat() / basisH()
                     val newMarginX = (startMarginX + (event.rawX - downX)).toInt()
-                        .coerceIn(0, previewWidth - view.width)
+                        .coerceIn(0, (previewWidth - view.width).coerceAtLeast(0))
                     val newMarginY = (startMarginY + (event.rawY - downY)).toInt()
-                        .coerceIn(0, previewHeight - view.height)
+                        .coerceIn(0, (previewHeight - view.height).coerceAtLeast(0))
                     lp.leftMargin = newMarginX
                     lp.topMargin = newMarginY
                     view.layoutParams = lp
                     val px = (newMarginX / scaleX).toInt()
                     val py = (newMarginY / scaleY).toInt()
-                    if (isExit) {
-                        prefs = prefs.copy(exitX = px, exitY = py)
-                        exitXField.setText(px.toString())
-                        exitYField.setText(py.toString())
-                    } else {
-                        prefs = prefs.copy(settingsX = px, settingsY = py)
-                        settingsXField.setText(px.toString())
-                        settingsYField.setText(py.toString())
-                    }
+                    prefs = prefs.copy(ballX = px, ballY = py)
+                    ballXField.setText(px.toString())
+                    ballYField.setText(py.toString())
+                    footer.text = "$px,$py px"
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -613,25 +680,33 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
                 else -> false
             }
         }
-        // 单击也能选中该按钮，避免开关关掉后无法再拖动。
-        chip.setOnClickListener { toast(if (isExit) "退出按钮" else "设置按钮") }
         chip.isClickable = true
     }
 
     // ------------------------------------------------------------------ helpers
 
     private fun syncFields() {
-        exitXField.setText(if (prefs.exitX == CarlinkOverlayPrefs.AUTO) "" else prefs.exitX.toString())
-        exitYField.setText(if (prefs.exitY == CarlinkOverlayPrefs.AUTO) "" else prefs.exitY.toString())
-        settingsXField.setText(
-            if (prefs.settingsX == CarlinkOverlayPrefs.AUTO) "" else prefs.settingsX.toString(),
-        )
-        settingsYField.setText(
-            if (prefs.settingsY == CarlinkOverlayPrefs.AUTO) "" else prefs.settingsY.toString(),
-        )
-        showExitSwitch.isChecked = prefs.showExit
-        showSettingsSwitch.isChecked = prefs.showSettings
+        ballXField.setText(if (prefs.ballX == CarlinkOverlayPrefs.AUTO) "" else prefs.ballX.toString())
+        ballYField.setText(if (prefs.ballY == CarlinkOverlayPrefs.AUTO) "" else prefs.ballY.toString())
+        showBallSwitch.isChecked = prefs.showBall
+        menuExitSwitch.isChecked = prefs.showExit
+        menuSettingsSwitch.isChecked = prefs.showSettings
+        menuHomeSwitch.isChecked = prefs.showHome
         updateBasisLabels()
+        syncSizeButtons()
+    }
+
+    /** 让当前球径对应的按钮高亮，其它按钮回落成普通描边。 */
+    private fun syncSizeButtons() {
+        if (!::sizeRow.isInitialized) return
+        val current = prefs.sanitizedSizeDp()
+        for (i in 0 until sizeRow.childCount) {
+            val view = sizeRow.getChildAt(i) as? TextView ?: continue
+            val value = view.text?.toString()?.removeSuffix("dp")?.toIntOrNull() ?: continue
+            val selected = value == current
+            view.setTextColor(if (selected) Color.WHITE else accent)
+            view.background = rounded(if (selected) accent else card, 9, if (selected) accent else border)
+        }
     }
 
     private fun parsed(field: EditText, current: Int): Int {
@@ -644,8 +719,9 @@ class CarlinkOverlaySettingsActivity : com.hpplay.LanguageAwareActivity() {
         CarlinkOverlayPrefs.save(this, prefs)
         com.hpplay.SessionLogger.log(
             "carlink",
-            "overlay prefs: exit=${prefs.showExit}@${prefs.exitX},${prefs.exitY} " +
-                "settings=${prefs.showSettings}@${prefs.settingsX},${prefs.settingsY}",
+            "overlay ball prefs: show=${prefs.showBall} size=${prefs.ballSizeDp}dp " +
+                "pos=${prefs.ballX},${prefs.ballY} basis=${basisW()}x${basisH()} " +
+                "menu(exit=${prefs.showExit},settings=${prefs.showSettings},home=${prefs.showHome})",
         )
     }
 
