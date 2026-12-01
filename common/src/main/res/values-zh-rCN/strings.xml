@@ -700,4 +700,15 @@
     <string name="settings_ball_back">返回</string>
     <string name="settings_ball_save">保存</string>
 
+
+    <string name="settings_btname_section">蓝牙名称</string>
+    <string name="settings_btname_reading">读取中</string>
+    <string name="settings_btname_unknown">未读到</string>
+    <string name="settings_btname_label">车机蓝牙名称</string>
+    <string name="settings_btname_input_hint">手机蓝牙搜索列表里看到的名字</string>
+    <string name="settings_btname_hint">会依次尝试：应用内蓝牙接口 → 系统设置项 → 蓝牙栈配置文件 [Adapter] 段，三层都走系统权限（adb/root）。写完自动重启蓝牙。</string>
+    <string name="settings_btname_apply">保存并应用</string>
+    <string name="settings_btname_reload">重新读取</string>
+    <string name="settings_btname_empty">名称不能为空</string>
+    <string name="settings_btname_working">正在写入…</string>
 </resources>

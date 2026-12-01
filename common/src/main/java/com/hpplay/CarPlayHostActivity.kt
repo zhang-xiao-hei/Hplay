@@ -325,6 +325,12 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
     private var videoPane: FrameLayout? = null   // 承载 CarPlay 画面(分屏时按比例)
     /** 三协议共用的投屏悬浮球（CarPlay 这一份）。 */
     private var castOverlayBall: com.hpplay.CastOverlayBall? = null
+    // ---- 蓝牙名称（共享设置「通用」里的一项）----
+    private var btNamePill: TextView? = null
+    private var btNameNote: TextView? = null
+    private var btNameInput: android.widget.EditText? = null
+    private var btNamePending = ""
+    private var btNameLoaded = false
     private var statusRailView: com.hpplay.rail.StatusRailView? = null
 
     /** null = 还没探测过菱粉桌面；false 时禁止启用状态条。 */
@@ -3712,6 +3718,97 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         )))
         return body
     }
+    /**
+     * 「蓝牙名称」设置项：读当前名字、改名字。
+     *
+     * 写入口分三层（应用内 API → settings.secure → bt_config.conf 的 [Adapter] 段），
+     * 三层都在 [com.hpplay.btname.BluetoothName] 里，这里只负责输入框和结果展示。
+     */
+    private fun btNameRows(rows: SettingsRows): List<View> {
+        val pill = rows.pill(getString(R.string.settings_btname_reading), SettingsRows.Tone.OFF)
+        btNamePill = pill
+        val note = rows.note(getString(R.string.settings_btname_hint))
+        btNameNote = note
+        val input = rows.input(
+            labelText = getString(R.string.settings_btname_label),
+            value = "",
+            hint = getString(R.string.settings_btname_input_hint),
+        ) { value ->
+            btNamePending = value
+        }
+        btNameInput = firstEditText(input)
+        val actions = rows.action(
+            labelText = null,
+            description = null,
+            actions = listOf(
+                SettingsRows.Action(getString(R.string.settings_btname_apply), primary = true) {
+                    applyBtName()
+                },
+                SettingsRows.Action(getString(R.string.settings_btname_reload), primary = false) {
+                    btNameLoaded = false
+                    loadBtName()
+                },
+            ),
+        )
+        loadBtName()
+        return listOf(rows.statusRow(null, null, pill), input, actions, note)
+    }
+
+    private fun firstEditText(view: View): android.widget.EditText? {
+        if (view is android.widget.EditText) return view
+        if (view is android.view.ViewGroup) {
+            for (index in 0 until view.childCount) {
+                firstEditText(view.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun loadBtName() {
+        if (btNameLoaded) return
+        btNameLoaded = true
+        Thread({
+            val snapshot = runCatching { com.hpplay.btname.BluetoothName.snapshot(this) }
+                .getOrElse { com.hpplay.btname.BluetoothName.Snapshot() }
+            runOnUiThread {
+                btNamePill?.text = snapshot.effective.ifBlank { getString(R.string.settings_btname_unknown) }
+                btNamePill?.setTextColor(palette.text)
+                btNamePill?.background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(999).toFloat()
+                    setColor(android.graphics.Color.argb(24, android.graphics.Color.red(palette.text), android.graphics.Color.green(palette.text), android.graphics.Color.blue(palette.text)))
+                    setStroke(dp(1), palette.cardBorder)
+                }
+                if (btNamePending.isBlank()) {
+                    btNameInput?.setText(snapshot.effective)
+                    btNamePending = snapshot.effective
+                }
+                btNameNote?.text = buildString {
+                    append(getString(R.string.settings_btname_hint))
+                    if (snapshot.configPath.isNotBlank()) append("\n").append(snapshot.configPath)
+                    append(if (snapshot.channel.isNotBlank()) "\n" + snapshot.channel else "\n无 adb/root 通道")
+                }
+            }
+        }, "btname-load").start()
+    }
+
+    private fun applyBtName() {
+        val value = btNamePending.trim()
+        if (value.isBlank()) {
+            btNameNote?.text = getString(R.string.settings_btname_empty)
+            return
+        }
+        btNameNote?.text = getString(R.string.settings_btname_working)
+        Thread({
+            val log = runCatching { com.hpplay.btname.BluetoothName.rename(this, value) }
+                .getOrElse { listOf("✗ " + (it.message ?: it.javaClass.simpleName)) }
+            runOnUiThread {
+                btNameNote?.text = log.joinToString("\n")
+                btNameLoaded = false
+                loadBtName()
+            }
+        }, "btname-apply").start()
+    }
+
     private fun buildGeneralCategory(): View {
         val rows = SettingsRows(this, palette)
         val body = settingsBody()
@@ -3724,6 +3821,7 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
                 body.addView(child)
             }
         }
+        body.addView(rows.section(getString(R.string.settings_btname_section), btNameRows(rows)))
         body.addView(rows.section(getString(R.string.settings_category_diagnostics), listOf(
             rows.action(
                 labelText = getString(R.string.settings_open_bluetooth),

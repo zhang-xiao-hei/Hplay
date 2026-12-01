@@ -700,4 +700,15 @@
     <string name="settings_ball_back">Back</string>
     <string name="settings_ball_save">Save</string>
 
+
+    <string name="settings_btname_section">Bluetooth name</string>
+    <string name="settings_btname_reading">Reading</string>
+    <string name="settings_btname_unknown">Not found</string>
+    <string name="settings_btname_label">Head unit Bluetooth name</string>
+    <string name="settings_btname_input_hint">The name phones see when scanning</string>
+    <string name="settings_btname_hint">Tries in order: the in-app Bluetooth API, the system setting, then the [Adapter] section of the stack config file, all through system privileges (adb/root). Bluetooth restarts afterwards.</string>
+    <string name="settings_btname_apply">Save and apply</string>
+    <string name="settings_btname_reload">Read again</string>
+    <string name="settings_btname_empty">Name cannot be empty</string>
+    <string name="settings_btname_working">Writing...</string>
 </resources>
