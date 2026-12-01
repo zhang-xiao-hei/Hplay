@@ -325,14 +325,6 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
     private var videoPane: FrameLayout? = null   // 承载 CarPlay 画面(分屏时按比例)
     /** 三协议共用的投屏悬浮球（CarPlay 这一份）。 */
     private var castOverlayBall: com.hpplay.CastOverlayBall? = null
-
-    // ---- 系统蓝牙栈移植（从 Wcast 蓝牙移植工具搬进来的能力）----
-    private var btStackPill: TextView? = null
-    private var btStackSummary: TextView? = null
-    private var btStackLog: TextView? = null
-    private var btStackBusy = false
-    private var btPendingAction = ""
-    private var btPendingAt = 0L
     private var statusRailView: com.hpplay.rail.StatusRailView? = null
 
     /** null = 还没探测过菱粉桌面；false 时禁止启用状态条。 */
@@ -1510,13 +1502,6 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
                 getString(R.string.settings_category_startup),
                 getString(R.string.settings_category_startup_sub),
                 buildStartupCategory(),
-                R.drawable.ic_nav_startup,
-                null,
-            ),
-            CategoryEntry(
-                getString(R.string.settings_category_btstack),
-                getString(R.string.settings_category_btstack_sub),
-                buildBtStackCategory(),
                 R.drawable.ic_nav_startup,
                 null,
             ),
@@ -3727,174 +3712,6 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         )))
         return body
     }
-    /**
-     * 「蓝牙兼容」分类：把 Wcast 蓝牙移植工具的核心能力搬进设置。
-     *
-     * 这里只做**车机侧**的事——检测当前蓝牙栈、备份后写入移植版、还原、重启；
-     * 移植包本身不进 Hplay 的 APK（15 MB 二进制，且与车机型号绑定），运行时从
-     * /sdcard/Hplay/bt 或已安装的 Wcast 应用里取。
-     */
-    private fun buildBtStackCategory(): View {
-        val rows = SettingsRows(this, palette)
-        val body = settingsBody()
-        val pill = rows.pill(getString(R.string.btstack_pill_checking), SettingsRows.Tone.OFF)
-        btStackPill = pill
-        val summary = rows.note(getString(R.string.btstack_checking))
-        btStackSummary = summary
-        body.addView(
-            rows.section(
-                getString(R.string.btstack_section_status),
-                listOf(
-                    rows.statusRow(null, null, pill),
-                    rows.note(getString(R.string.btstack_status_caption)),
-                    summary,
-                ),
-            ),
-        )
-        body.addView(
-            rows.section(
-                getString(R.string.btstack_section_actions),
-                listOf(
-                    rows.action(
-                        labelText = getString(R.string.btstack_refresh),
-                        description = getString(R.string.btstack_refresh_desc),
-                        actions = listOf(
-                            SettingsRows.Action(getString(R.string.btstack_refresh), primary = false) {
-                                refreshBtStackStatus()
-                            },
-                        ),
-                    ),
-                    rows.action(
-                        labelText = getString(R.string.btstack_install),
-                        description = getString(R.string.btstack_install_desc),
-                        actions = listOf(
-                            SettingsRows.Action(getString(R.string.btstack_install), primary = true) {
-                                confirmBtStackInstall()
-                            },
-                        ),
-                    ),
-                    rows.action(
-                        labelText = getString(R.string.btstack_restore),
-                        description = getString(R.string.btstack_restore_desc),
-                        actions = listOf(
-                            SettingsRows.Action(getString(R.string.btstack_restore), primary = false) {
-                                confirmBtStackRestore()
-                            },
-                        ),
-                    ),
-                    rows.action(
-                        labelText = getString(R.string.btstack_reboot),
-                        description = getString(R.string.btstack_reboot_desc),
-                        actions = listOf(
-                            SettingsRows.Action(getString(R.string.btstack_reboot), primary = false) {
-                                confirmBtStackReboot()
-                            },
-                        ),
-                    ),
-                ),
-            ),
-        )
-        val logView = rows.note("")
-        logView.textSize = 11f
-        logView.typeface = Typeface.MONOSPACE
-        btStackLog = logView
-        body.addView(
-            rows.section(getString(R.string.btstack_section_log), listOf(logView)),
-        )
-        body.addView(rows.note(getString(R.string.btstack_warning)))
-        refreshBtStackStatus()
-        return body
-    }
-
-    private fun btLog(message: String) {
-        runOnUiThread {
-            val view = btStackLog ?: return@runOnUiThread
-            view.text = (message + "\n" + view.text.toString()).trim().take(4000)
-        }
-    }
-
-    private fun refreshBtStackStatus() {
-        if (btStackBusy) return
-        btStackBusy = true
-        Thread({
-            val status = runCatching { com.hpplay.btcompat.BtStackManager.status() }
-                .getOrElse { com.hpplay.btcompat.BtStackManager.Status(error = it.message) }
-            runOnUiThread {
-                btStackBusy = false
-                val tone = when {
-                    !status.ready -> SettingsRows.Tone.WARN
-                    status.ported -> SettingsRows.Tone.OK
-                    else -> SettingsRows.Tone.OFF
-                }
-                btStackPill?.let { pill ->
-                    pill.text = when {
-                        !status.ready -> getString(R.string.btstack_pill_no_channel)
-                        status.ported -> getString(R.string.btstack_pill_ported)
-                        else -> getString(R.string.btstack_pill_stock)
-                    }
-                    pill.tag = tone
-                    val color = when (tone) {
-                        SettingsRows.Tone.OK -> palette.ok
-                        SettingsRows.Tone.WARN -> palette.accent
-                        SettingsRows.Tone.OFF -> palette.tertiary
-                    }
-                    pill.setTextColor(color)
-                    pill.background = android.graphics.drawable.GradientDrawable().apply {
-                        cornerRadius = dp(999).toFloat()
-                        setColor(android.graphics.Color.argb(31, android.graphics.Color.red(color), android.graphics.Color.green(color), android.graphics.Color.blue(color)))
-                        setStroke(dp(1), android.graphics.Color.argb(77, android.graphics.Color.red(color), android.graphics.Color.green(color), android.graphics.Color.blue(color)))
-                    }
-                }
-                btStackSummary?.text = com.hpplay.btcompat.BtStackManager.summary(status)
-            }
-        }, "btstack-status").start()
-    }
-
-    private fun runBtStackAction(label: String, block: () -> List<String>) {
-        btLog(label)
-        Thread({
-            val lines = runCatching { block() }.getOrElse { listOf("✗ " + (it.message ?: it.javaClass.simpleName)) }
-            runOnUiThread {
-                btStackLog?.let { view ->
-                    view.text = (lines.joinToString("\n") + "\n" + view.text.toString()).trim().take(4000)
-                }
-            }
-            refreshBtStackStatus()
-        }, "btstack-action").start()
-    }
-
-    /**
-     * 二次确认：车机上的设置页没有稳定的 Dialog 主题，弹窗容易在某些 ROM 上崩，
-     * 这里改成「点一次提示、10 秒内再点一次才执行」，语义清楚也不会崩。
-     */
-    private fun needSecondTap(action: String): Boolean {
-        val now = System.currentTimeMillis()
-        val same = action == btPendingAction && now - btPendingAt < 10_000L
-        btPendingAction = if (same) "" else action
-        btPendingAt = now
-        btLog(if (same) getString(R.string.btstack_confirmed) else getString(R.string.btstack_tap_again))
-        return same
-    }
-
-    private fun confirmBtStackInstall() {
-        if (!needSecondTap("install")) return
-        runBtStackAction(getString(R.string.btstack_install)) {
-            com.hpplay.btcompat.BtStackManager.install()
-        }
-    }
-
-    private fun confirmBtStackRestore() {
-        if (!needSecondTap("restore")) return
-        runBtStackAction(getString(R.string.btstack_restore)) {
-            com.hpplay.btcompat.BtStackManager.restore()
-        }
-    }
-
-    private fun confirmBtStackReboot() {
-        if (!needSecondTap("reboot")) return
-        Thread({ com.hpplay.btcompat.BtStackManager.reboot() }, "btstack-reboot").start()
-    }
-
     private fun buildGeneralCategory(): View {
         val rows = SettingsRows(this, palette)
         val body = settingsBody()

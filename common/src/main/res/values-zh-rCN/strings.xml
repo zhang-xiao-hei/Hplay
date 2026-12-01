@@ -700,26 +700,4 @@
     <string name="settings_ball_back">返回</string>
     <string name="settings_ball_save">保存</string>
 
-    <string name="settings_category_btstack">蓝牙兼容</string>
-    <string name="settings_category_btstack_sub">系统蓝牙栈移植 / 还原（CarLink、CarLife 连不上时先看这里）</string>
-    <string name="btstack_pill_checking">检测中</string>
-    <string name="btstack_pill_no_channel">无执行通道</string>
-    <string name="btstack_pill_ported">已移植</string>
-    <string name="btstack_pill_stock">原厂</string>
-    <string name="btstack_checking">正在读取车机蓝牙栈...</string>
-    <string name="btstack_section_status">当前状态</string>
-    <string name="btstack_status_caption">执行通道是车机自带的 adbd 回环口（uid 0），不需要 Magisk。</string>
-    <string name="btstack_section_actions">操作</string>
-    <string name="btstack_refresh">重新检测</string>
-    <string name="btstack_refresh_desc">重新读取蓝牙 APK、native 库、孤儿记录与移植包</string>
-    <string name="btstack_install">备份并移植</string>
-    <string name="btstack_install_desc">备份原厂三件套 → 挂载 /system 可写 → 写入移植版 → 清孤儿记录</string>
-    <string name="btstack_restore">恢复原厂</string>
-    <string name="btstack_restore_desc">把最近一次备份写回 /system 与 /vendor</string>
-    <string name="btstack_reboot">重启车机</string>
-    <string name="btstack_reboot_desc">移植或还原后必须重启才生效</string>
-    <string name="btstack_section_log">执行日志</string>
-    <string name="btstack_warning">移植会改动 /system 分区，属于高风险操作：必须已有可用的 root/adb 通道，且 dm-verity 已关闭。操作前请确认已备份，装完不重启不会生效。</string>
-    <string name="btstack_tap_again">再点一次同一按钮确认执行（10 秒内有效）</string>
-    <string name="btstack_confirmed">已确认，开始执行</string>
 </resources>
