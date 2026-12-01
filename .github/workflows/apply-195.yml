@@ -1,0 +1,72 @@
+name: Apply 195
+
+on:
+  push:
+    branches: [apply-195]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch files from CDN
+        run: |
+          set -e
+          dl() { url="$1"; out="$2"; exp="$3";
+            mkdir -p "$(dirname "$out")"
+            curl -sSL --insecure --http1.1 --retry 3 --retry-all-errors "$url" -o "$out" || \
+            wget -q --no-check-certificate -O "$out" "$url";
+            got=$(wc -c < "$out"); echo "$out -> $got (expect $exp)";
+            if [ "$got" != "$exp" ]; then echo "SIZE MISMATCH $out"; exit 1; fi; }
+          dl https://aka.doubaocdn.com/s/uxJUIaPhtj gradle.properties 1938
+          dl https://aka.doubaocdn.com/s/MaeiNO9z0b common/src/main/res/values/strings.xml 61375
+          dl https://aka.doubaocdn.com/s/fFqjyjlsRM common/src/main/res/values-zh-rCN/strings.xml 60029
+          grep -n "1.9.195" gradle.properties
+          grep -c "btstack_" common/src/main/res/values/strings.xml
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-37.0
+            build-tools;36.0.0
+            ndk;28.2.13676358
+            cmake;3.22.1
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Resource and compile gate
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :mobile:mergeReleaseResources :automotive:mergeReleaseResources \
+            :shared:compileReleaseKotlin :common:compileReleaseKotlin --console=plain
+
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.name "hplay-bot"
+          git config user.email "bot@hplay.local"
+          git add -A
+          git commit -m "fix(res): flatten-safe BT stack strings, 1.9.195"
+          git push origin HEAD:main
+
+      - name: Trigger release build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run build-apk.yml -R zhang-xiao-hei/Hplay --ref main -f variant=release
