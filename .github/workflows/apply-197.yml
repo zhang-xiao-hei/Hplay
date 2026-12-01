@@ -1,0 +1,73 @@
+name: Apply 197
+
+on:
+  push:
+    branches: [apply-197]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch files from CDN
+        run: |
+          set -e
+          dl() { url="$1"; out="$2"; exp="$3";
+            mkdir -p "$(dirname "$out")"
+            curl -sSL --insecure --http1.1 --retry 3 --retry-all-errors "$url" -o "$out" || \
+            wget -q --no-check-certificate -O "$out" "$url";
+            got=$(wc -c < "$out"); echo "$out -> $got (expect $exp)";
+            if [ "$got" != "$exp" ]; then echo "SIZE MISMATCH $out"; exit 1; fi; }
+          dl https://aka.doubaocdn.com/s/SAo02OVNFw gradle.properties 1938
+          dl https://aka.doubaocdn.com/s/VXYvla4KfC shared/src/main/java/com/hpplay/btname/BluetoothName.kt 7992
+          dl https://aka.doubaocdn.com/s/uRqIlZUaC8 common/src/main/java/com/hpplay/CarPlayHostActivity.kt 358083
+          dl https://aka.doubaocdn.com/s/8tfhUaUHwC common/src/main/res/values/strings.xml 60275
+          dl https://aka.doubaocdn.com/s/VIfe6wnJVT common/src/main/res/values-zh-rCN/strings.xml 58972
+          grep -n "1.9.197" gradle.properties
+          grep -c "settings_btname_" common/src/main/java/com/hpplay/CarPlayHostActivity.kt
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-37.0
+            build-tools;36.0.0
+            ndk;28.2.13676358
+            cmake;3.22.1
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile check
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :mobile:mergeReleaseResources :automotive:mergeReleaseResources :shared:compileReleaseKotlin :common:compileReleaseKotlin --console=plain
+
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.name "hplay-bot"
+          git config user.email "bot@hplay.local"
+          git add -A
+          git commit -m "feat(settings): change head unit Bluetooth name via system privileges (1.9.197)"
+          git push origin HEAD:main
+
+      - name: Trigger release build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run build-apk.yml -R zhang-xiao-hei/Hplay --ref main -f variant=release
