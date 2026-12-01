@@ -706,7 +706,7 @@
     <string name="btstack_pill_no_channel">无执行通道</string>
     <string name="btstack_pill_ported">已移植</string>
     <string name="btstack_pill_stock">原厂</string>
-    <string name="btstack_checking">正在读取车机蓝牙栈…</string>
+    <string name="btstack_checking">正在读取车机蓝牙栈...</string>
     <string name="btstack_section_status">当前状态</string>
     <string name="btstack_status_caption">执行通道是车机自带的 adbd 回环口（uid 0），不需要 Magisk。</string>
     <string name="btstack_section_actions">操作</string>

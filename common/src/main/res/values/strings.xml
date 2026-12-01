@@ -706,9 +706,9 @@
     <string name="btstack_pill_no_channel">No channel</string>
     <string name="btstack_pill_ported">Transplanted</string>
     <string name="btstack_pill_stock">Stock</string>
-    <string name="btstack_checking">Reading the head unit Bluetooth stack…</string>
+    <string name="btstack_checking">Reading the head unit Bluetooth stack...</string>
     <string name="btstack_section_status">Current state</string>
-    <string name="btstack_status_caption">Commands run through the head unit's own adbd on loopback (uid 0); Magisk is not required.</string>
+    <string name="btstack_status_caption">Commands run through the head unit adbd on loopback (uid 0); Magisk is not required.</string>
     <string name="btstack_section_actions">Actions</string>
     <string name="btstack_refresh">Re-check</string>
     <string name="btstack_refresh_desc">Re-read Bluetooth APK, native libraries, orphan records and payload</string>
