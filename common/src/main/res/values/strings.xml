@@ -699,4 +699,27 @@
     <string name="settings_ball_basis_apply_custom">Use custom</string>
     <string name="settings_ball_back">Back</string>
     <string name="settings_ball_save">Save</string>
+
+    <string name="settings_category_btstack">Bluetooth</string>
+    <string name="settings_category_btstack_sub">System Bluetooth stack transplant / restore (check here first when CarLink or CarLife cannot connect)</string>
+    <string name="btstack_pill_checking">Checking</string>
+    <string name="btstack_pill_no_channel">No channel</string>
+    <string name="btstack_pill_ported">Transplanted</string>
+    <string name="btstack_pill_stock">Stock</string>
+    <string name="btstack_checking">Reading the head unit Bluetooth stack…</string>
+    <string name="btstack_section_status">Current state</string>
+    <string name="btstack_status_caption">Commands run through the head unit's own adbd on loopback (uid 0); Magisk is not required.</string>
+    <string name="btstack_section_actions">Actions</string>
+    <string name="btstack_refresh">Re-check</string>
+    <string name="btstack_refresh_desc">Re-read Bluetooth APK, native libraries, orphan records and payload</string>
+    <string name="btstack_install">Back up and transplant</string>
+    <string name="btstack_install_desc">Back up stock files, remount /system read-write, write the transplanted stack, clear orphan records</string>
+    <string name="btstack_restore">Restore stock</string>
+    <string name="btstack_restore_desc">Write the most recent backup back to /system and /vendor</string>
+    <string name="btstack_reboot">Reboot head unit</string>
+    <string name="btstack_reboot_desc">Required after a transplant or a restore</string>
+    <string name="btstack_section_log">Log</string>
+    <string name="btstack_warning">A transplant modifies the /system partition. It needs a working root/adb channel and a disabled dm-verity. Make sure a backup exists; nothing takes effect until the head unit reboots.</string>
+    <string name="btstack_tap_again">Tap the same button again within 10 seconds to confirm</string>
+    <string name="btstack_confirmed">Confirmed, running</string>
 </resources>
