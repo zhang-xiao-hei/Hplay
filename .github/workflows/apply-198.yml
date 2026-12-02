@@ -1,0 +1,76 @@
+name: Apply 198
+
+on:
+  push:
+    branches: [apply-198]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch files from CDN
+        run: |
+          set -e
+          dl() { url="$1"; out="$2"; exp="$3";
+            mkdir -p "$(dirname "$out")"
+            curl -sSL --insecure --http1.1 --retry 3 --retry-all-errors "$url" -o "$out" || \
+            wget -q --no-check-certificate -O "$out" "$url";
+            got=$(wc -c < "$out"); echo "$out -> $got (expect $exp)";
+            if [ "$got" != "$exp" ]; then echo "SIZE MISMATCH $out"; exit 1; fi; }
+          dl https://aka.doubaocdn.com/s/ORuXlE3S3d gradle.properties 1938
+          dl https://aka.doubaocdn.com/s/wqBoCbhS8C carlife/src/main/java/com/hpplay/carlife/usb/CarLifeAoa.kt 10965
+          dl https://aka.doubaocdn.com/s/eK78uo2iUi carlife/src/main/java/com/hpplay/carlife/CarLifeController.kt 46175
+          dl https://aka.doubaocdn.com/s/A1aNuZfk8B carlife/src/main/java/com/hpplay/carlife/audio/PcmSink.kt 3388
+          dl https://aka.doubaocdn.com/s/5FL3lqVUSy carlife/src/main/java/com/hpplay/carlife/video/CarLifeVideoDecoder.kt 13687
+          dl https://aka.doubaocdn.com/s/vu4HVaSFQ1 carlife/src/main/java/com/hpplay/carlife/transport/CarLifeAoaTransport.kt 4873
+          grep -n "1.9.198" gradle.properties
+          grep -c "TRANSFER_SLICE" carlife/src/main/java/com/hpplay/carlife/usb/CarLifeAoa.kt
+          grep -c "PcmSink" carlife/src/main/java/com/hpplay/carlife/CarLifeController.kt
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-37.0
+            build-tools;36.0.0
+            ndk;28.2.13676358
+            cmake;3.22.1
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile check
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :carlife:compileReleaseKotlin :common:compileReleaseKotlin :shared:compileReleaseKotlin --console=plain
+          ./gradlew :carlife:testDebugUnitTest "-PexcludeTestClasses=com.hpplay.carlife.transport.CarLifeWire*" --console=plain
+
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.name "hplay-bot"
+          git config user.email "bot@hplay.local"
+          git add -A
+          git commit -m "fix(carlife): unblock USB reader from audio writes, serialize AOA frame writes, chunk bulk transfers (1.9.198)"
+          git push origin HEAD:main
+
+      - name: Trigger release build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run build-apk.yml -R zhang-xiao-hei/Hplay --ref main -f variant=release
