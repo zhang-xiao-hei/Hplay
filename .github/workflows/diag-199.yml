@@ -49,8 +49,8 @@ jobs:
       - name: Compile with log
         run: |
           chmod +x ./gradlew
-          { ./gradlew :mobile:compileReleaseKotlin --console=plain --stacktrace 2>&1 || true; } | tee build.log
-          grep -E "^e: |error:|What went wrong|FAILURE" -A5 build.log | head -60
+          { ./gradlew :mobile:mergeReleaseResources :automotive:mergeReleaseResources :mobile:compileReleaseKotlin :automotive:compileReleaseKotlin --console=plain --stacktrace 2>&1 || true; } | tee build.log
+          grep -E "^e: |What went wrong|FAILURE|BUILD" -A8 build.log | head -80
       - name: Upload log
         if: always()
         env:
