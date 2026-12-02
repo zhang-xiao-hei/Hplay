@@ -1,0 +1,109 @@
+name: Apply 200
+
+on:
+  push:
+    branches: [apply-200]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - id: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - id: fetch
+        name: Fetch files from CDN
+        run: |
+          set -eo pipefail
+          dl() { url="$1"; out="$2"; exp="$3";
+            mkdir -p "$(dirname "$out")"
+            curl -sSL --insecure --http1.1 --retry 3 --retry-all-errors "$url" -o "$out" || wget -q --no-check-certificate -O "$out" "$url";
+            got=$(wc -c < "$out"); echo "$out -> $got (expect $exp)";
+            if [ "$got" != "$exp" ]; then echo "SIZE MISMATCH $out"; exit 1; fi; }
+          dl https://aka.doubaocdn.com/s/R8f9hTEbqN settings.gradle.kts 726
+          dl https://aka.doubaocdn.com/s/rBARz6VTSw mobile/build.gradle.kts 4958
+          dl https://aka.doubaocdn.com/s/aCccR3uMSG automotive/build.gradle.kts 5851
+          dl https://aka.doubaocdn.com/s/D7AnACxWTD common/src/main/java/com/hpplay/AirPlayPersistence.kt 58937
+          dl https://aka.doubaocdn.com/s/rI3IB0ztF1 common/src/main/java/com/hpplay/CarPlayHostActivity.kt 358102
+          dl https://aka.doubaocdn.com/s/BXZLXnkOse common/src/main/java/com/hpplay/ProtocolPickerActivity.kt 11214
+          dl https://aka.doubaocdn.com/s/axN7RqVp57 common/src/main/java/com/hpplay/ProtocolRouter.kt 5684
+          dl https://aka.doubaocdn.com/s/5hbC9mZgSf gradle.properties 1948
+          dl https://aka.doubaocdn.com/s/lBV7kuSF9U .github/build-variant 8
+          grep -n nocarlink gradle.properties
+          echo guards:
+          grep -n ':carlink' settings.gradle.kts && echo UNEXPECTED-carlink-in-settings || echo no-carlink-in-settings-expected
+          grep -n 'project(":carlink")' mobile/build.gradle.kts automotive/build.gradle.kts && echo UNEXPECTED-carlink-dep || echo no-carlink-dep-expected
+          grep -c ':carlife' settings.gradle.kts
+          cat .github/build-variant
+
+      - id: java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - id: sdk
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-37.0
+            build-tools;36.0.0
+            ndk;28.2.13676358
+            cmake;3.22.1
+
+      - id: gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - id: gate
+        name: Compile check
+        run: |
+          set -o pipefail
+          chmod +x ./gradlew
+          ./gradlew :mobile:mergeReleaseResources :automotive:mergeReleaseResources :mobile:compileReleaseKotlin :automotive:compileReleaseKotlin --console=plain --stacktrace 2>&1 | tee gate.log
+
+      - id: dropold
+        name: Delete the withdrawn nocarlife release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release delete v1.9.199-nocarlife -R zhang-xiao-hei/Hplay -y --cleanup-tag || echo already-gone
+
+      - id: push
+        name: Commit and push
+        run: |
+          set -e
+          git config user.name "hplay-bot"
+          git config user.email "bot@hplay.local"
+          git add -A
+          git commit -m "feat!: drop the CarLink channel, ship the no-CarLink build as 1.9.200-nocarlink"
+          git push origin HEAD:main
+
+      - name: Report outcomes
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p rep
+          {
+            echo "job=${{ job.status }}"
+            echo "checkout=${{ steps.checkout.outcome }}"
+            echo "fetch=${{ steps.fetch.outcome }}"
+            echo "java=${{ steps.java.outcome }}"
+            echo "sdk=${{ steps.sdk.outcome }}"
+            echo "gradle=${{ steps.gradle.outcome }}"
+            echo "gate=${{ steps.gate.outcome }}"
+            echo "dropold=${{ steps.dropold.outcome }}"
+            echo "push=${{ steps.push.outcome }}"
+          } > rep/summary.txt
+          [ -f gate.log ] && tail -c 60000 gate.log > rep/gate.log || true
+          gh release view diag-200 -R zhang-xiao-hei/Hplay >/dev/null 2>&1 || gh release create diag-200 -R zhang-xiao-hei/Hplay --title diag-200 --notes diagnostics
+          gh release upload diag-200 rep/summary.txt rep/gate.log -R zhang-xiao-hei/Hplay --clobber || true
