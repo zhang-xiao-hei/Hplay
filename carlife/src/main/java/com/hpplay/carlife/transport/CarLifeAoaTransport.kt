@@ -60,6 +60,9 @@ class CarLifeAoaTransport(
     private fun readerLoop() {
         var idleMisses = 0
         var gotFrame = false
+        var frames = 0L
+        var bytes = 0L
+        var statsAt = System.currentTimeMillis()
         try {
             while (running.get()) {
                 val frameBody = aoa.readFrameBody()
@@ -78,6 +81,17 @@ class CarLifeAoaTransport(
                 idleMisses = 0
                 gotFrame = true
                 val (channel, body) = frameBody
+                frames++
+                bytes += body.size
+                val now = System.currentTimeMillis()
+                if (now - statsAt >= STATS_WINDOW_MS) {
+                    // USB 卡顿时靠这行判断是"对端不发了"还是"我们读得慢"：fps 掉但 bytes/s 正常
+                    // = 卡在解码/渲染；两者一起掉 = 卡在 USB 读。
+                    Log.i(TAG, "aoa rx ${frames} frames ${bytes}B in ${now - statsAt}ms")
+                    frames = 0
+                    bytes = 0
+                    statsAt = now
+                }
                 val frame = runCatching { CarLifeFrameCodec.decode(channel, body) }.getOrElse {
                     Log.w(TAG, "decode channel $channel failed: ${it.message}")
                     continue
@@ -103,5 +117,8 @@ class CarLifeAoaTransport(
 
         /** 已经收到过帧：连续 15 个周期（约 30s）无数据才判定链路失效。 */
         const val MAX_IDLE_MISSES_AFTER_DATA = 15
+
+        /** AOA 收帧统计窗口。 */
+        const val STATS_WINDOW_MS = 5_000L
     }
 }

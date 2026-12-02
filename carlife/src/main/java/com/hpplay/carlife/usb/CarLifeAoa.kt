@@ -38,26 +38,62 @@ class CarLifeAoa private constructor(
     @Volatile
     private var closed = false
 
+    /** 写锁：保证一帧的 header + body 连续落盘，不被其他线程的帧插进来。 */
+    private val writeLock = Any()
+
+    /**
+     * 读满 [target]。
+     *
+     * 必须按 [TRANSFER_SLICE] 切片读，不能一把梭：AOA 的 body 长度由对端给（视频帧动辄
+     * 100~400KB），而 bulkTransfer 一次要的长度过大时底层 URB 会被拆成多次且单次超时按
+     * 整段计算，车机 USB 控制器忙的时候整段直接超时返回 -1 —— 表现就是"帧读一半"，剩下的
+     * 字节随后被当成下一帧的 8 字节头解析出 channel/size 非法，链路看起来"没断但卡死"。
+     */
     fun readFully(target: ByteArray): Boolean {
         var offset = 0
+        var stallRetries = 0
         while (offset < target.size) {
             if (closed) return false
-            val chunk = connection.bulkTransfer(input, target, offset, target.size - offset, TIMEOUT_MS)
-            if (chunk <= 0) return false
-            offset += chunk
+            val want = minOf(TRANSFER_SLICE, target.size - offset)
+            val chunk = connection.bulkTransfer(input, target, offset, want, TIMEOUT_MS)
+            if (chunk > 0) {
+                offset += chunk
+                stallRetries = 0
+                continue
+            }
+            // 已读到一半再超时，先补一次短超时重试：手机端偶发顿一下（切编码器、
+            // 系统 GC）不该直接腰斩整帧。仍未过半帧上限就放弃，交给上层重连。
+            if (offset > 0 && stallRetries < STALL_RETRIES) {
+                stallRetries++
+                Log.w(TAG, "read stall at $offset/${target.size}B, retry $stallRetries")
+                continue
+            }
+            Log.w(TAG, "read failed at $offset/${target.size}B (chunk=$chunk)")
+            return false
         }
         return true
     }
 
-    fun writeFully(data: ByteArray): Boolean {
+    /**
+     * 写满 [data]。**整帧串行**（header + body 不可被别的线程插队）。
+     *
+     * AOA 是单管道多通道复用，一帧由两次 bulkTransfer 拼出来。心跳线程、握手应答线程和
+     * UI（切日/夜、要关键帧）会同时写，不加锁就会出现"A 的 header + B 的 body"，对端按
+     * header 里的长度取走别人一半的数据 → 之后整条流错位，表现是画面卡住、声音断续。
+     */
+    fun writeFully(data: ByteArray): Boolean = synchronized(writeLock) {
         var offset = 0
         while (offset < data.size) {
             if (closed) return false
-            val chunk = connection.bulkTransfer(output, data, offset, data.size - offset, TIMEOUT_MS)
-            if (chunk <= 0) return false
+            val want = minOf(TRANSFER_SLICE, data.size - offset)
+            val chunk = connection.bulkTransfer(output, data, offset, want, WRITE_TIMEOUT_MS)
+            if (chunk <= 0) {
+                Log.w(TAG, "write failed at $offset/${data.size}B (chunk=$chunk)")
+                return false
+            }
             offset += chunk
         }
-        return true
+        true
     }
 
     // ---- AOA framing 层（对齐引擎 CarLifeMessage.header + UsbAccessoryCommunicator）----
@@ -86,7 +122,7 @@ class CarLifeAoa private constructor(
     }
 
     /** 写一帧：8 字节 header(channel + body 长度) + body。 */
-    fun writeFrame(channel: Int, body: ByteArray): Boolean {
+    fun writeFrame(channel: Int, body: ByteArray): Boolean = synchronized(writeLock) {
         val header = ByteArray(AOA_HEADER_SIZE)
         header[0] = (channel ushr 24).toByte()
         header[1] = (channel ushr 16).toByte()
@@ -97,7 +133,7 @@ class CarLifeAoa private constructor(
         header[5] = (size ushr 16).toByte()
         header[6] = (size ushr 8).toByte()
         header[7] = size.toByte()
-        return writeFully(header) && (size == 0 || writeFully(body))
+        writeFully(header) && (size == 0 || writeFully(body))
     }
 
     override fun close() {
@@ -110,6 +146,13 @@ class CarLifeAoa private constructor(
     companion object {
         private const val TAG = "CarLifeAoa"
         private const val TIMEOUT_MS = 2000
+        private const val WRITE_TIMEOUT_MS = 1000
+
+        /** 单次 bulkTransfer 的最大长度（16KB = 一个 URB 的常见上限）。 */
+        private const val TRANSFER_SLICE = 16 * 1024
+
+        /** 半帧读超时后的补读次数。 */
+        private const val STALL_RETRIES = 2
         private const val AOA_HEADER_SIZE = 8
         private const val MAX_AOA_FRAME = 64 * 1024 * 1024
 

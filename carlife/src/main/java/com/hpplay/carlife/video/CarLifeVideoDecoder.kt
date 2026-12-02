@@ -297,7 +297,11 @@ class CarLifeVideoDecoder(private val tag: String = "CarLifeVideo") {
     }
 
     companion object {
-        private const val MAX_QUEUE = 8
+        /**
+         * 待解码队列深度。8 帧在 30fps 下只有 260ms 余量，车机硬解偶发顿一下就开始丢帧
+         * （队列满丢最旧），观感就是"一顿一顿"。16 帧给到 ~500ms 抖动窗口。
+         */
+        private const val MAX_QUEUE = 16
         private const val MAX_INPUT_SIZE = 2 * 1024 * 1024
     }
 }

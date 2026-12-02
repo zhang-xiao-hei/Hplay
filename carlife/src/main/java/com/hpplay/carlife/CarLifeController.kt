@@ -12,6 +12,7 @@ import com.hpplay.carlife.crypto.CarLifeCrypto
 import com.hpplay.carlife.audio.CarLifeAudioRouting
 import com.hpplay.carlife.audio.CarLifeAudioStrategy
 import com.hpplay.carlife.audio.EncodedAudioDecoder
+import com.hpplay.carlife.audio.PcmSink
 import com.hpplay.carlife.audio.CarLifeStream
 import com.hpplay.carlife.proto.CarlifeMessages
 import com.hpplay.carlife.protocol.CarLife
@@ -72,6 +73,16 @@ class CarLifeController(
     private var ttsBits = 16
     @Volatile private var audioFrames = 0
     @Volatile private var audioBytes = 0L
+
+    /**
+     * 媒体/播报的 PCM 播放队列。
+     *
+     * 收帧线程（USB 读线程 / TCP 读线程）只入队，写音轨在各自线程上做。原因见 [PcmSink]：
+     * AudioTrack.write 一旦阻塞，读线程停摆会让视频一起卡住。
+     */
+    private var mediaSink: PcmSink? = null
+    private var ttsSink: PcmSink? = null
+    private val audioSinkLock = Any()
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     /** 手机端漏发 MSG_NAV_TTS_END 时兜底释放 duck 焦点，否则音乐会一直被压到静音。 */
     private val ttsFocusTimeout = Runnable {
@@ -476,19 +487,7 @@ class CarLifeController(
     }
 
     override fun onAudioData(payload: ByteArray) {
-        val track = ensureMediaTrack() ?: return
-        val written = try {
-            track.write(payload, 0, payload.size)
-        } catch (error: Throwable) {
-            Log.w(TAG, "audio write failed: ${error.message}")
-            -1
-        }
-        audioFrames += 1
-        audioBytes += written.coerceAtLeast(0)
-        if (written <= 0) {
-            Log.w(TAG, "audio write returned $written, state=${track.state}, frames=$audioFrames")
-        }
-        reportAudioProgress("pcm")
+        submitMediaPcm(payload, "pcm")
     }
 
     override fun onEncodedAudioData(payload: ByteArray, serviceType: Int, expectedMime: String?) {
@@ -501,7 +500,7 @@ class CarLifeController(
         var pcmOut = 0
         decoder.decode(payload, expectedMime) { pcm ->
             pcmOut += pcm.size
-            writeMediaPcm(pcm)
+            submitMediaPcm(pcm, "encoded")
         }
         if (pcmOut == 0 && !decoder.isFailed()) {
             // 第一帧用来建解码器，这一帧没有产出 PCM：用解码器认定的真实参数重建音轨，
@@ -520,18 +519,29 @@ class CarLifeController(
         reportAudioProgress("encoded/$serviceType")
     }
 
-    /** 把一段 PCM 写进媒体轨；音轨不存在时按当前参数兜底创建。 */
-    private fun writeMediaPcm(pcm: ByteArray) {
-        val track = ensureMediaTrack() ?: return
-        val written = try {
-            track.write(pcm, 0, pcm.size)
-        } catch (error: Throwable) {
-            Log.w(TAG, "decoded audio write failed: ${error.message}")
-            -1
+    /**
+     * 把一段 PCM 交给媒体播放队列（不阻塞调用线程）。
+     *
+     * 队列里的块在自己的线程上写音轨，音轨不存在时按当前参数兜底创建。
+     */
+    private fun submitMediaPcm(pcm: ByteArray, kind: String) {
+        if (pcm.isEmpty()) return
+        val sink = mediaSink ?: run {
+            synchronized(audioSinkLock) {
+                mediaSink ?: PcmSink("CarLifeMediaAudio", MEDIA_AUDIO_QUEUE_BYTES) { block ->
+                    ensureMediaTrack()?.write(block, 0, block.size) ?: -1
+                }.also { mediaSink = it }
+            }
         }
-        if (written <= 0) {
-            Log.w(TAG, "decoded write returned $written, state=${track.state}")
+        audioFrames += 1
+        audioBytes += pcm.size
+        sink.submit(pcm)
+        if (sink.droppedBytes > 0L && audioFrames % 100 == 0) {
+            listener.onDiagnostic(
+                "media $kind backpressure: pending=${sink.pendingBytes()}B dropped=${sink.droppedBytes}B",
+            )
         }
+        reportAudioProgress(kind)
     }
 
     /**
@@ -591,21 +601,28 @@ class CarLifeController(
 
     override fun onTtsData(payload: ByteArray) {
         scheduleTtsFocusTimeout()
-        val track = ttsTrack ?: return
-        runCatching { track.write(payload, 0, payload.size) }
-            .onFailure { Log.w(TAG, "tts write failed: ${it.message}") }
+        submitTtsPcm(payload)
+    }
+
+    /** 播报 PCM 入队（同样不能阻塞收帧线程）。 */
+    private fun submitTtsPcm(pcm: ByteArray) {
+        if (pcm.isEmpty()) return
+        val sink = ttsSink ?: run {
+            synchronized(audioSinkLock) {
+                ttsSink ?: PcmSink("CarLifeTtsAudio", TTS_AUDIO_QUEUE_BYTES) { block ->
+                    ttsTrack?.write(block, 0, block.size) ?: -1
+                }.also { ttsSink = it }
+            }
+        }
+        sink.submit(pcm)
     }
 
     override fun onTtsEncodedData(payload: ByteArray) {
         scheduleTtsFocusTimeout()
-        val track = ttsTrack ?: return
         if (ttsDecoder == null) {
             ttsDecoder = EncodedAudioDecoder(ttsSampleRate, ttsChannels)
         }
-        ttsDecoder?.decode(payload) { pcm ->
-            runCatching { track.write(pcm, 0, pcm.size) }
-                .onFailure { Log.w(TAG, "decoded tts write failed: ${it.message}") }
-        }
+        ttsDecoder?.decode(payload) { pcm -> submitTtsPcm(pcm) }
     }
 
     override fun onTtsFinished() {
@@ -737,6 +754,10 @@ class CarLifeController(
      * （[rebuildMediaTrack]），如果这里连解码器一起销毁，后续帧就没法再解码了。
      */
     private fun releaseAudio() {
+        synchronized(audioSinkLock) {
+            mediaSink?.release()
+            mediaSink = null
+        }
         audioTrack?.let { track ->
             runCatching { track.pause(); track.flush(); track.stop() }
             runCatching { track.release() }
@@ -769,6 +790,10 @@ class CarLifeController(
 
     private fun releaseTtsAudio() {
         cancelTtsFocusTimeout()
+        synchronized(audioSinkLock) {
+            ttsSink?.release()
+            ttsSink = null
+        }
         ttsTrack?.let { track ->
             runCatching { track.pause(); track.flush(); track.stop() }
             runCatching { track.release() }
@@ -1013,6 +1038,12 @@ class CarLifeController(
 
     companion object {
         private const val TAG = "CarLifeController"
+
+        /** 媒体音频队列上限：48000Hz*2ch*2B ≈ 192KB/s，288KB 约 1.5s，足够吸收抖动。 */
+        private const val MEDIA_AUDIO_QUEUE_BYTES = 288 * 1024
+
+        /** 播报音频短促，攒 32KB（约 1s 单声道 16k）足够，多了只会让播报延迟。 */
+        private const val TTS_AUDIO_QUEUE_BYTES = 32 * 1024
         private const val TTS_FOCUS_TIMEOUT_MS = 20_000L
 
         /** 断链后延迟多久主动回连（给手机一点时间释放旧连接）。 */
