@@ -83,17 +83,6 @@ class ProtocolPickerActivity : LanguageAwareActivity() {
         cards.addView(
             protocolCard(
                 palette = palette,
-                selected = current == Protocol.CARLIFE,
-                title = getString(R.string.protocol_carlife_title),
-                subtitle = getString(R.string.protocol_carlife_subtitle),
-                onClick = { choose(Protocol.CARLIFE) },
-            ),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-                .apply { marginEnd = dp(16) },
-        )
-        cards.addView(
-            protocolCard(
-                palette = palette,
                 selected = current == Protocol.CARLINK,
                 title = getString(R.string.protocol_carlink_title),
                 subtitle = if (PlatformCapabilities.supportsCarLink) {

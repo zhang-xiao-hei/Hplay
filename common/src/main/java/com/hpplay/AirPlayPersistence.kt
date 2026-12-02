@@ -681,11 +681,15 @@ object AirPlayPersistence {
      * Defaults to CarPlay so existing installs keep behaving exactly as before the choice existed —
      * only a brand-new install is shown the picker (see [loadProtocolChosen]).
      */
-    fun loadProtocol(context: Context): Protocol =
-        Protocol.fromStorage(
+    fun loadProtocol(context: Context): Protocol {
+        val stored = Protocol.fromStorage(
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getString(KEY_PROTOCOL, null),
         )
+        // 这个构建抽掉了 CarLife（无 :carlife 模块），老版本里选过 CarLife 的车机升上来
+        // 不能停在"选了却打不开"的状态：一律回落到 CarPlay。
+        return if (stored == Protocol.CARLIFE) Protocol.CARPLAY else stored
+    }
 
     fun saveProtocol(context: Context, protocol: Protocol) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()

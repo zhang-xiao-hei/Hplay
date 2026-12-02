@@ -106,7 +106,6 @@ androidComponents {
 
 dependencies {
     implementation(project(":common"))
-    implementation(project(":carlife"))
     implementation(project(":carlink"))
     implementation(project(":shared"))
     implementation(libs.androidx.app.projected)

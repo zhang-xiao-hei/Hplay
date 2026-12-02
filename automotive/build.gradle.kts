@@ -122,8 +122,7 @@ afterEvaluate {
 
 dependencies {
     implementation(project(":common"))
-    // Protocol entry points: CarLife (bundled engine) and CarLink (ICCOA), same as :mobile.
-    implementation(project(":carlife"))
+    // Protocol entry points: CarLink (ICCOA). The CarLife engine module is not part of this build.
     implementation(project(":carlink"))
     implementation(project(":shared"))
     implementation(libs.androidx.app.automotive)

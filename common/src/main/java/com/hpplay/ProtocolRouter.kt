@@ -47,13 +47,15 @@ object ProtocolRouter {
             null
         }
 
-    /** An installed external CarLife engine activity, if any. */
-    fun externalCarlifeComponent(context: Context): ComponentName? =
-        EXTERNAL_CARLIFE_ENGINES.firstNotNullOfOrNull { entry ->
-            val pkg = entry.substringBefore('/')
-            val cls = entry.substringAfter('/')
-            if (isActivityAvailable(context, pkg, cls)) ComponentName(pkg, cls) else null
-        }
+    /**
+     * 外部 CarLife 车机引擎。
+     *
+     * 本构建已移除 CarLife 连接方式（无 `:carlife` 模块、选择页也不再提供入口），因此这里恒为
+     * null：即使车机上装过第三方的 CarLife 车机端，也不再从 Hplay 跳到它，避免"选不到却还能被
+     * 开机自启/唤醒带到另一个 App"的错乱。
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun externalCarlifeComponent(context: Context): ComponentName? = null
 
     /** Our own CarLink host activity, if the `:carlink` module is in this build. */
     fun ownCarlinkComponent(context: Context): ComponentName? =
@@ -98,9 +100,9 @@ object ProtocolRouter {
         start(context, resolveProtocolComponent(context, protocol))
     }
 
-    /** Whether CarLife can actually be launched right now (own module or an installed engine). */
-    fun isCarlifeAvailable(context: Context): Boolean =
-        ownCarlifeComponent(context) != null || externalCarlifeComponent(context) != null
+    /** 本构建不含 CarLife 连接方式，恒为 false。 */
+    @Suppress("UNUSED_PARAMETER")
+    fun isCarlifeAvailable(context: Context): Boolean = false
 
     /** Whether CarLink can actually be launched right now (its module is in this build + 8.1+). */
     fun isCarlinkAvailable(context: Context): Boolean =
