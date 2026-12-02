@@ -1,0 +1,28 @@
+name: Apply 199d trigger
+
+on:
+  push:
+    branches: [apply-199d]
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Show version
+        run: grep -E '^hplay\.' gradle.properties
+      - name: Trigger release build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run build-apk.yml -R zhang-xiao-hei/Hplay --ref main -f variant=release
+      - name: Confirm queued
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: sleep 10; gh run list -R zhang-xiao-hei/Hplay --workflow build-apk.yml --limit 3 || true
