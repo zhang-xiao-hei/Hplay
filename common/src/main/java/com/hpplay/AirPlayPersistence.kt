@@ -686,9 +686,10 @@ object AirPlayPersistence {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getString(KEY_PROTOCOL, null),
         )
-        // 这个构建抽掉了 CarLife（无 :carlife 模块），老版本里选过 CarLife 的车机升上来
-        // 不能停在"选了却打不开"的状态：一律回落到 CarPlay。
-        return if (stored == Protocol.CARLIFE) Protocol.CARPLAY else stored
+        // 本构建不含 CarLink（ICCOA）模块：老版本里选过 CarLink 的车机如果照原样返回
+        // CARLINK，路由会连续回落、设置页也会打开一个不存在的页签。统一按 CarPlay 处理，
+        // 让升级后的车机至少有一条能真正连上的通道。
+        return if (stored == Protocol.CARLINK) Protocol.CARPLAY else stored
     }
 
     fun saveProtocol(context: Context, protocol: Protocol) {

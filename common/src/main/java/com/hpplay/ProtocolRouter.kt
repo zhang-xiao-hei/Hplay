@@ -47,23 +47,21 @@ object ProtocolRouter {
             null
         }
 
-    /**
-     * 外部 CarLife 车机引擎。
-     *
-     * 本构建已移除 CarLife 连接方式（无 `:carlife` 模块、选择页也不再提供入口），因此这里恒为
-     * null：即使车机上装过第三方的 CarLife 车机端，也不再从 Hplay 跳到它，避免"选不到却还能被
-     * 开机自启/唤醒带到另一个 App"的错乱。
-     */
-    @Suppress("UNUSED_PARAMETER")
-    fun externalCarlifeComponent(context: Context): ComponentName? = null
-
-    /** Our own CarLink host activity, if the `:carlink` module is in this build. */
-    fun ownCarlinkComponent(context: Context): ComponentName? =
-        if (isActivityAvailable(context, context.packageName, CARLINK_ACTIVITY)) {
-            ComponentName(context.packageName, CARLINK_ACTIVITY)
-        } else {
-            null
+    /** An installed external CarLife engine activity, if any. */
+    fun externalCarlifeComponent(context: Context): ComponentName? =
+        EXTERNAL_CARLIFE_ENGINES.firstNotNullOfOrNull { entry ->
+            val pkg = entry.substringBefore('/')
+            val cls = entry.substringAfter('/')
+            if (isActivityAvailable(context, pkg, cls)) ComponentName(pkg, cls) else null
         }
+
+    /**
+     * Our own CarLink host activity, if the `:carlink` module is in this build.
+     *
+     * This build ships without the CarLink engine module, so the component never exists; the
+     * lookup is kept for callers that ask before showing anything CarLink related.
+     */
+    fun ownCarlinkComponent(context: Context): ComponentName? = null
 
     /** The component the launcher should open for [protocol]. */
     fun resolveProtocolComponent(context: Context, protocol: Protocol): ComponentName {
@@ -76,12 +74,8 @@ object ProtocolRouter {
             Log.w(TAG, "No CarLife engine available; falling back to CarPlay")
         }
         if (protocol == Protocol.CARLINK) {
-            if (!PlatformCapabilities.supportsCarLink) {
-                Log.w(TAG, "CarLink needs Android 8.1+ (libovmsink.so API 27); falling back to CarPlay")
-            } else {
-                ownCarlinkComponent(context)?.let { return it }
-                Log.w(TAG, "No CarLink module available; falling back to CarPlay")
-            }
+            // 本构建不含 :carlink 模块，CarLink 通道整体不存在，直接回落 CarPlay。
+            Log.w(TAG, "This build ships without the CarLink module; falling back to CarPlay")
         }
         return ComponentName(context.packageName, CARPLAY_ACTIVITY)
     }
@@ -100,13 +94,12 @@ object ProtocolRouter {
         start(context, resolveProtocolComponent(context, protocol))
     }
 
-    /** 本构建不含 CarLife 连接方式，恒为 false。 */
-    @Suppress("UNUSED_PARAMETER")
-    fun isCarlifeAvailable(context: Context): Boolean = false
+    /** Whether CarLife can actually be launched right now (own module or an installed engine). */
+    fun isCarlifeAvailable(context: Context): Boolean =
+        ownCarlifeComponent(context) != null || externalCarlifeComponent(context) != null
 
-    /** Whether CarLink can actually be launched right now (its module is in this build + 8.1+). */
-    fun isCarlinkAvailable(context: Context): Boolean =
-        PlatformCapabilities.supportsCarLink && ownCarlinkComponent(context) != null
+    /** Whether CarLink can actually be launched right now. Always false: no :carlink in this build. */
+    fun isCarlinkAvailable(context: Context): Boolean = false
 
     private fun start(context: Context, component: ComponentName) {
         val intent = Intent().apply {

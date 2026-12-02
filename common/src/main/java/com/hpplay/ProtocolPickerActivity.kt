@@ -83,27 +83,15 @@ class ProtocolPickerActivity : LanguageAwareActivity() {
         cards.addView(
             protocolCard(
                 palette = palette,
-                selected = current == Protocol.CARLINK,
-                title = getString(R.string.protocol_carlink_title),
-                subtitle = if (PlatformCapabilities.supportsCarLink) {
-                    getString(R.string.protocol_carlink_subtitle)
-                } else {
-                    getString(R.string.protocol_carlink_unsupported_subtitle)
-                },
-                onClick = {
-                    if (PlatformCapabilities.supportsCarLink) {
-                        choose(Protocol.CARLINK)
-                    } else {
-                        Toast.makeText(
-                            this,
-                            R.string.carlink_needs_android_81,
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    }
-                },
+                selected = current == Protocol.CARLIFE,
+                title = getString(R.string.protocol_carlife_title),
+                subtitle = getString(R.string.protocol_carlife_subtitle),
+                onClick = { choose(Protocol.CARLIFE) },
             ),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                .apply { marginEnd = dp(16) },
         )
+        // 本构建不含 CarLink（ICCOA）模块，选择页只保留 CarPlay / CarLife 两张卡。
         root.addView(cards, wrap().apply { topMargin = dp(36) })
 
         root.addView(
@@ -191,6 +179,7 @@ class ProtocolPickerActivity : LanguageAwareActivity() {
     }
 
     private fun choose(protocol: Protocol) {
+        // 本构建不含 CarLink 模块，CARLINK 已经选不到；保留这段兜底以防旧数据带过来。
         if (protocol == Protocol.CARLINK && !PlatformCapabilities.supportsCarLink) {
             Toast.makeText(this, R.string.carlink_needs_android_81, Toast.LENGTH_LONG).show()
             return

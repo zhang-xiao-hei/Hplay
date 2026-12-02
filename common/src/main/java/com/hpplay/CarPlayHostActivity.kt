@@ -1765,9 +1765,9 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
                 } else null
             }
             listOf(
-                // 本构建不含 CarLife：设置页只保留 CarPlay / CarLink 两个通道页签。
                 Protocol.CARPLAY to getString(R.string.protocol_carplay_title),
-                Protocol.CARLINK to getString(R.string.protocol_carlink_title),
+                Protocol.CARLIFE to getString(R.string.protocol_carlife_title),
+                // 本构建不含 CarLink（ICCOA）模块，设置页不再给 CarLink 页签。
             ).forEach { (protocol, label) ->
                 val chip = TextView(this).apply {
                     text = label
