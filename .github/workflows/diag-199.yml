@@ -1,0 +1,61 @@
+name: Diag 199
+
+on:
+  push:
+    branches: [diag-199]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Fetch files from CDN
+        run: |
+          set -e
+          dl() { url="$1"; out="$2";
+            mkdir -p "$(dirname "$out")"
+            curl -sSL --insecure --http1.1 --retry 3 --retry-all-errors "$url" -o "$out" || \
+            wget -q --no-check-certificate -O "$out" "$url"; }
+          dl https://aka.doubaocdn.com/s/j4QzV8YACb settings.gradle.kts
+          dl https://aka.doubaocdn.com/s/Bkuv2AI67T mobile/build.gradle.kts
+          dl https://aka.doubaocdn.com/s/FKadkODH2Y automotive/build.gradle.kts
+          dl https://aka.doubaocdn.com/s/xh5HzjbnoX common/src/main/java/com/hpplay/AirPlayPersistence.kt
+          dl https://aka.doubaocdn.com/s/vCJF45FUBh common/src/main/java/com/hpplay/CarPlayHostActivity.kt
+          dl https://aka.doubaocdn.com/s/PxnVrM76u5 common/src/main/java/com/hpplay/ProtocolPickerActivity.kt
+          dl https://aka.doubaocdn.com/s/dyaUM5JqRt common/src/main/java/com/hpplay/ProtocolRouter.kt
+          dl https://aka.doubaocdn.com/s/mB4EjVov0o gradle.properties
+          dl https://aka.doubaocdn.com/s/dwZBWDKXxK .github/workflows/build-apk.yml
+          grep -n "nocarlife" gradle.properties
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-37.0
+            build-tools;36.0.0
+            ndk;28.2.13676358
+            cmake;3.22.1
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compile with log
+        run: |
+          chmod +x ./gradlew
+          { ./gradlew :mobile:compileReleaseKotlin --console=plain --stacktrace 2>&1 || true; } | tee build.log
+          grep -E "^e: |error:|What went wrong|FAILURE" -A5 build.log | head -60
+      - name: Upload log
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view diag-199 -R zhang-xiao-hei/Hplay >/dev/null 2>&1 || \
+            gh release create diag-199 -R zhang-xiao-hei/Hplay --title "diag-199" --notes "diagnostics"
+          gh release upload diag-199 build.log -R zhang-xiao-hei/Hplay --clobber
