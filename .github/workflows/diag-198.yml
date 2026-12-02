@@ -1,0 +1,58 @@
+name: Diag 198
+
+on:
+  push:
+    branches: [diag-198]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Fetch files from CDN
+        run: |
+          set -e
+          dl() { url="$1"; out="$2";
+            mkdir -p "$(dirname "$out")"
+            curl -sSL --insecure --http1.1 --retry 3 --retry-all-errors "$url" -o "$out" || \
+            wget -q --no-check-certificate -O "$out" "$url"; }
+          dl https://aka.doubaocdn.com/s/ORuXlE3S3d gradle.properties
+          dl https://aka.doubaocdn.com/s/wqBoCbhS8C carlife/src/main/java/com/hpplay/carlife/usb/CarLifeAoa.kt
+          dl https://aka.doubaocdn.com/s/eK78uo2iUi carlife/src/main/java/com/hpplay/carlife/CarLifeController.kt
+          dl https://aka.doubaocdn.com/s/A1aNuZfk8B carlife/src/main/java/com/hpplay/carlife/audio/PcmSink.kt
+          dl https://aka.doubaocdn.com/s/5FL3lqVUSy carlife/src/main/java/com/hpplay/carlife/video/CarLifeVideoDecoder.kt
+          dl https://aka.doubaocdn.com/s/vu4HVaSFQ1 carlife/src/main/java/com/hpplay/carlife/transport/CarLifeAoaTransport.kt
+          ls -l carlife/src/main/java/com/hpplay/carlife/audio/
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-37.0
+            build-tools;36.0.0
+            ndk;28.2.13676358
+            cmake;3.22.1
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compile with log
+        run: |
+          chmod +x ./gradlew
+          { ./gradlew :carlife:compileReleaseKotlin --console=plain --stacktrace 2>&1 || true; } | tee build.log
+          grep -E "^e: |error:|FAILURE|BUILD FAILED" -A3 build.log | head -80
+      - name: Upload log
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view diag-198 -R zhang-xiao-hei/Hplay >/dev/null 2>&1 || \
+            gh release create diag-198 -R zhang-xiao-hei/Hplay --title "diag-198" --notes "diagnostics"
+          gh release upload diag-198 build.log -R zhang-xiao-hei/Hplay --clobber
