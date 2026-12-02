@@ -101,13 +101,9 @@ jobs:
           # 这个工作流不需要任何 Secret，所以它是唯一能在每次 push 上稳定跑起来的 CI。
           # 单元测试放在这里，保证提交进仓库的代码至少编译通过、逻辑测试通过，
           # 不会等到用户拿到 APK 才发现编不过。
-          # carlife 的两个传输测试要绑定固定端口（7999 等），在 CI 容器里会互相抢端口，
-          # 表现为与代码无关的偶发红灯，这里按测试类名模式排除。
-          # 加引号：避免 shell 把 * 当通配符展开。
+          # 本构建不含 :carlife 模块（CarLife 连接方式已移除），只跑 shared 的测试。
           ./gradlew \
             :shared:testDebugUnitTest \
-            :carlife:testDebugUnitTest \
-            "-PexcludeTestClasses=com.hpplay.carlife.transport.CarLifeWire*" \
             --stacktrace
 
       - name: Build APKs
@@ -172,7 +168,7 @@ jobs:
           else
             kind="debug build"
           fi
-          notes="Version ${version} (versionCode ${vcode}), ${kind}, built from commit ${short_sha}. Signed with the Hplay release key, so it installs directly and upgrades over previous versions. MFi credentials are NOT included: CarPlay's built-in MFi target reports the credential as missing, while the CarLink and CarLife channels are unaffected."
+          notes="Version ${version} (versionCode ${vcode}), ${kind}, built from commit ${short_sha}. Signed with the Hplay release key, so it installs directly and upgrades over previous versions. MFi credentials are NOT included: CarPlay's built-in MFi target reports the credential as missing, while the CarLink channel is unaffected (this build ships without the CarLife channel)."
 
           # 1) 先按版本号建一个永久 tag，把这一版的历史留住。
           #    少了它的话，apk-latest 被覆盖后旧版本的 APK 就再也找不回来了。
