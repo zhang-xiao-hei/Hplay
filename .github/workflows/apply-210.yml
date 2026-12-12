@@ -1,0 +1,118 @@
+name: Apply 210
+
+on:
+  push:
+    branches: [apply-210]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - id: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - id: fetch
+        name: Fetch files from CDN
+        run: |
+          set -eo pipefail
+          dl() { url="$1"; out="$2"; exp="$3";
+            mkdir -p "$(dirname "$out")"
+            curl -sSL --insecure --http1.1 --retry 3 --retry-all-errors "$url" -o "$out" || \
+            wget -q --no-check-certificate -O "$out" "$url";
+            got=$(wc -c < "$out"); echo "$out -> $got (expect $exp)";
+            if [ "$got" != "$exp" ]; then echo "SIZE MISMATCH $out"; exit 1; fi; }
+          dl https://aka.doubaocdn.com/s/PiaRckhyTs common/src/main/java/com/hpplay/AirPlayPersistence.kt 60638
+          dl https://aka.doubaocdn.com/s/GMwgZWSZwk common/src/main/java/com/hpplay/CarPlayHostActivity.kt 360957
+          dl https://aka.doubaocdn.com/s/v1uONOcmzk common/src/main/res/values/strings.xml 61088
+          dl https://aka.doubaocdn.com/s/S2ferHdeaF common/src/main/res/values-zh-rCN/strings.xml 59726
+          dl https://aka.doubaocdn.com/s/MO76sf29gy gradle.properties 1947
+          dl https://aka.doubaocdn.com/s/5jewAYyUhi shared/src/main/java/com/hpplay/airplay/AirPlayDisplaySettings.kt 7337
+          dl https://aka.doubaocdn.com/s/vq8HU1IGLd shared/src/main/java/com/hpplay/airplay/CarPlayDisplayScale.kt 1530
+          dl https://aka.doubaocdn.com/s/TJCXCBgJmx shared/src/main/java/com/hpplay/airplay/CarPlayMediaEngine.kt 23653
+          dl https://aka.doubaocdn.com/s/LgDqYsSzCG shared/src/main/java/com/hpplay/airplay/ScreenStream.kt 9003
+          dl https://aka.doubaocdn.com/s/D1pYcEmNrk shared/src/main/java/com/hpplay/media/AndroidMediaSink.kt 74345
+          dl https://aka.doubaocdn.com/s/zWojZzYArj shared/src/main/java/com/hpplay/media/VideoDecodeFlow.kt 3886
+          dl https://aka.doubaocdn.com/s/VUjmFqScXG shared/src/test/java/com/hpplay/airplay/AirPlayDisplaySettingsTest.kt 4169
+          dl https://aka.doubaocdn.com/s/FT0VdV85nH shared/src/test/java/com/hpplay/airplay/CarPlayDisplayScaleTest.kt 1529
+          grep -n "hplay.version" gradle.properties
+          echo "guards:"
+          grep -n "effectiveTenths" shared/src/main/java/com/hpplay/airplay/CarPlayDisplayScale.kt
+          grep -c "settings_resolution_auto" common/src/main/res/values/strings.xml
+          grep -c "settings_resolution_auto" common/src/main/res/values-zh-rCN/strings.xml
+          grep -n "onCorruptMessage" shared/src/main/java/com/hpplay/airplay/ScreenStream.kt
+          grep -n "KEY_OPERATING_RATE" shared/src/main/java/com/hpplay/media/AndroidMediaSink.kt
+
+      - id: java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - id: sdk
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-37.0
+            build-tools;36.0.0
+            ndk;28.2.13676358
+            cmake;3.22.1
+
+      - id: gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - id: gate
+        name: Compile and unit test check
+        run: |
+          set -o pipefail
+          chmod +x ./gradlew
+          ./gradlew :shared:testDebugUnitTest :mobile:mergeReleaseResources :automotive:mergeReleaseResources :mobile:compileReleaseKotlin :automotive:compileReleaseKotlin --console=plain --stacktrace 2>&1 | tee gate.log
+
+      - id: push
+        name: Commit and push
+        run: |
+          set -e
+          git config user.name "hplay-bot"
+          git config user.email "bot@hplay.local"
+          git add -A
+          git commit -m "feat: adaptive resolution by default, 30 fps default with steady 60 fps path (1.10.0-nocarlink)"
+          git push origin HEAD:main
+          git log --oneline -2
+
+      - id: trigger
+        name: Start the release build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          gh workflow run build-apk.yml -R zhang-xiao-hei/Hplay --ref main -f variant=release
+          sleep 10
+          gh run list -R zhang-xiao-hei/Hplay --workflow build-apk.yml --limit 3 || true
+
+      - name: Report outcomes
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p rep
+          {
+            echo "job=${{ job.status }}"
+            echo "checkout=${{ steps.checkout.outcome }}"
+            echo "fetch=${{ steps.fetch.outcome }}"
+            echo "gate=${{ steps.gate.outcome }}"
+            echo "push=${{ steps.push.outcome }}"
+            echo "trigger=${{ steps.trigger.outcome }}"
+          } > rep/summary.txt
+          [ -f gate.log ] && tail -c 60000 gate.log > rep/gate.log || true
+          gh release view diag-210 -R zhang-xiao-hei/Hplay >/dev/null 2>&1 || \
+            gh release create diag-210 -R zhang-xiao-hei/Hplay --title "diag-210" --notes "diagnostics"
+          gh release upload diag-210 rep/summary.txt rep/gate.log -R zhang-xiao-hei/Hplay --clobber || true
