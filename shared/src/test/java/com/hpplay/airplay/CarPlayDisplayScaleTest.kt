@@ -30,4 +30,17 @@ class CarPlayDisplayScaleTest {
         assertEquals(1344, scaled.widthPixels)
         assertEquals(686, scaled.heightPixels)
     }
+
+    @Test
+    fun adaptiveModeAlwaysUsesTheNativeWindowScale() {
+        // A stale manual value must never shrink the canvas while adaptive resolution is on.
+        assertEquals(10, CarPlayDisplayScale.effectiveTenths(auto = true, tenths = 4))
+        assertEquals(10, CarPlayDisplayScale.effectiveTenths(auto = true, tenths = 10))
+    }
+
+    @Test
+    fun manualModeKeepsTheChosenScale() {
+        assertEquals(7, CarPlayDisplayScale.effectiveTenths(auto = false, tenths = 7))
+        assertEquals(3, CarPlayDisplayScale.effectiveTenths(auto = false, tenths = 0))
+    }
 }

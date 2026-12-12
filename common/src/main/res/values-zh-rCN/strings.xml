@@ -197,6 +197,11 @@
     <string name="settings_resolution_preset_1080">1080p</string>
     <string name="settings_resolution_preset_720">720p</string>
     <string name="settings_resolution_preset_desc">分辨率越低，USB 带宽占用越少；有线 CarPlay 更稳定</string>
+    <string name="settings_resolution_auto">分辨率自适应</string>
+    <string name="settings_resolution_auto_desc">按投屏画面实际的屏幕尺寸与手机协商，画面铺满不缩放；车机或窗口尺寸变化后会自动跟随</string>
+    <string name="settings_resolution_auto_active">当前按屏幕原生 %1$d x %2$d 投屏</string>
+    <string name="settings_resolution_auto_active_unknown">投屏画面布局完成后会自动读取屏幕尺寸</string>
+    <string name="settings_resolution_auto_short">自适应</string>
     <string name="settings_carplay_size">CarPlay 尺寸</string>
     <string name="settings_carplay_size_large">大</string>
     <string name="settings_carplay_size_medium">中</string>
@@ -212,6 +217,7 @@
     <string name="settings_carplay_size_percent_value">%1$d%%</string>
     <string name="settings_frame_rate">帧率</string>
     <string name="settings_frame_rate_value">%1$d fps</string>
+    <string name="settings_frame_rate_hint">建议保持 30 fps 默认值。只有在车机能稳定解码时再选 60 fps：帧率越高越吃解码余量，跟不上时画面会越投越滞后。</string>
     <string name="settings_physical_size_basis">物理尺寸基准</string>
     <string name="settings_physical_size_widest">最宽边</string>
     <string name="settings_physical_size_longest">最长边</string>

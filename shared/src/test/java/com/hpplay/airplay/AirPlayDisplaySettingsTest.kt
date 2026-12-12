@@ -105,4 +105,12 @@ class AirPlayDisplaySettingsTest {
         assertEquals(56, first.heightMm)
         assertEquals(225, second.heightMm)
     }
+
+    @Test
+    fun defaultFrameRateIsTheCalmerThirty() {
+        assertEquals(30, AirPlayDisplaySettings.DEFAULT_FPS)
+        assertEquals(30, AirPlayDisplaySettings.sanitizeFps(AirPlayDisplaySettings.DEFAULT_FPS))
+        // 60 stays reachable for units that decode it comfortably.
+        assertEquals(60, AirPlayDisplaySettings.sanitizeFps(60))
+    }
 }

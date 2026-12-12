@@ -39,6 +39,7 @@ object AirPlayPersistence {
     private const val KEY_LOCKDOWN_ROOT_PRIVATE = "lockdown_root_private"
     private const val KEY_LOCKDOWN_ROOT_CERT = "lockdown_root_cert"
     private const val KEY_DISPLAY_SCALE_TENTHS = "display_scale_tenths"
+    private const val KEY_DISPLAY_SCALE_AUTO = "display_scale_auto"
     private const val KEY_HEVC_ENABLED = "hevc_enabled"
     private const val KEY_HEVC_SOFTWARE_DECODER = "hevc_software_decoder"
     private const val KEY_ADVANCED_AUDIO_CHANNEL_MAPPING = "advanced_audio_channel_mapping"
@@ -89,6 +90,8 @@ object AirPlayPersistence {
     private const val KEY_MODEL = "model"
     private const val KEY_OEM_LABEL = "oem_label"
     private const val KEY_FPS = "display_fps"
+    /** Set only when the user moved the frame-rate control; see [loadFps]. */
+    private const val KEY_FPS_CHOSEN = "display_fps_chosen"
     private const val KEY_WIDTH_PHYSICAL_MM = "display_width_physical_mm"
     private const val KEY_SIZE_PERCENT = "display_size_percent"
     private const val KEY_PHYSICAL_SIZE_BASIS = "display_physical_size_basis"
@@ -137,6 +140,21 @@ object AirPlayPersistence {
     fun saveDisplayScaleTenths(context: Context, tenths: Int) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt(KEY_DISPLAY_SCALE_TENTHS, CarPlayDisplayScale.sanitize(tenths))
+            .apply()
+    }
+
+    /**
+     * Adaptive resolution: the handshake advertises the window 1:1 instead of a fixed 1080p/720p
+     * canvas. On by default — it is the only mode that cannot produce a stretched picture after
+     * the car has been driven with a different panel size than the one it was set up on.
+     */
+    fun loadDisplayScaleAuto(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DISPLAY_SCALE_AUTO, true)
+
+    fun saveDisplayScaleAuto(context: Context, auto: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_DISPLAY_SCALE_AUTO, auto)
             .apply()
     }
 
@@ -796,14 +814,32 @@ object AirPlayPersistence {
             .apply()
     }
 
-    fun loadFps(context: Context): Int = AirPlayDisplaySettings.sanitizeFps(
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getInt(KEY_FPS, AirPlayDisplaySettings.DEFAULT_FPS),
-    )
+    /**
+     * Frame rate to advertise.
+     *
+     * Earlier builds defaulted to 60 fps and always wrote the value back, so prefs alone cannot
+     * tell "never touched" from "wants 60". [KEY_FPS_CHOSEN] is written by the settings control
+     * only, so devices that never touched it move to the new 30 fps default, while an explicit
+     * 60 fps choice survives.
+     */
+    fun loadFps(context: Context): Int {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_FPS_CHOSEN, false)) return AirPlayDisplaySettings.DEFAULT_FPS
+        return AirPlayDisplaySettings.sanitizeFps(
+            prefs.getInt(KEY_FPS, AirPlayDisplaySettings.DEFAULT_FPS),
+        )
+    }
 
     fun saveFps(context: Context, fps: Int) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt(KEY_FPS, AirPlayDisplaySettings.sanitizeFps(fps))
+            .apply()
+    }
+
+    /** Records that the frame rate below is a deliberate choice, not the old default. */
+    fun markFpsChosen(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_FPS_CHOSEN, true)
             .apply()
     }
 

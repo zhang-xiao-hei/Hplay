@@ -197,6 +197,11 @@
     <string name="settings_resolution_preset_1080">1080p</string>
     <string name="settings_resolution_preset_720">720p</string>
     <string name="settings_resolution_preset_desc">Lower resolution needs less USB bandwidth and is more stable on wired CarPlay</string>
+    <string name="settings_resolution_auto">Adaptive resolution</string>
+    <string name="settings_resolution_auto_desc">Advertises the screen size the picture is drawn into, so the projection fills it without scaling and keeps adapting if the panel or window changes</string>
+    <string name="settings_resolution_auto_active">Projecting at the screen\'s own %1$d x %2$d</string>
+    <string name="settings_resolution_auto_active_unknown">The screen size is picked up once the projection view is laid out</string>
+    <string name="settings_resolution_auto_short">adaptive</string>
     <string name="settings_carplay_size">CarPlay size</string>
     <string name="settings_carplay_size_large">Large</string>
     <string name="settings_carplay_size_medium">Medium</string>
@@ -212,6 +217,7 @@
     <string name="settings_carplay_size_percent_value">%1$d%%</string>
     <string name="settings_frame_rate">Frame rate</string>
     <string name="settings_frame_rate_value">%1$d fps</string>
+    <string name="settings_frame_rate_hint">30 fps is the recommended default. Pick 60 fps only when the unit decodes steadily at that rate; a higher rate costs more decode headroom and can make the picture fall behind.</string>
     <string name="settings_physical_size_basis">Physical size basis</string>
     <string name="settings_physical_size_widest">Widest width</string>
     <string name="settings_physical_size_longest">Longest height</string>

@@ -60,6 +60,18 @@ internal class VideoDecodePump(private val port: Port) {
         pending = Input(bytes, presentationTimeUs)
     }
 
+    /**
+     * Throw the picture that could not be handed to a decoder away.
+     *
+     * A caller that drops an access unit must also restart at a random access point: every later
+     * P frame refers to the picture that was just discarded. Clearing it here (instead of leaving
+     * it in place and blocking forever) is what lets a transient decoder stall recover without
+     * tearing the whole decoder down.
+     */
+    fun dropPending() {
+        pending = null
+    }
+
     fun tick() {
         port.drain()
         pending?.let { if (port.queue(it.bytes, it.ptsUs)) pending = null }

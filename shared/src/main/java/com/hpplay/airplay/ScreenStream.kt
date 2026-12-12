@@ -25,6 +25,8 @@ class ScreenStream(private val key: ByteArray) : Closeable {
         fun onCodec(codec: VideoCodec) {}
         fun onConfig(codecData: ByteArray) {}
         fun onFrame(naluBytes: ByteArray) {}
+        /** A message in this stream could not be used; ask the phone for a fresh key frame. */
+        fun onCorruptMessage(reason: String) {}
         fun onClosed(cause: Throwable?) {}
     }
 
@@ -87,30 +89,55 @@ class ScreenStream(private val key: ByteArray) : Closeable {
     private fun onMessage(header: ByteArray, body: ByteArray) {
         when (header[OPCODE_OFFSET].toInt() and 0xff) {
             OP_VIDEO_FRAME -> {
-                val payload = if (body.size >= ScreenCodec.TAG_SIZE) {
-                    ScreenCodec.decryptFrame(key, frameCounter.get(), header, body)
-                        .also { frameCounter.incrementAndGet() }
-                } else {
-                    body
+                // The nonce is a running counter, so it must advance for every sealed frame even
+                // when one of them cannot be opened. Otherwise a single damaged frame makes every
+                // following frame decrypt to garbage.
+                val counter = frameCounter.getAndIncrement()
+                val payload = try {
+                    if (body.size >= ScreenCodec.TAG_SIZE) {
+                        ScreenCodec.decryptFrame(key, counter, header, body)
+                    } else {
+                        body
+                    }
+                } catch (error: Exception) {
+                    // One bad frame must not end the whole session: the phone keeps sending the
+                    // GOP, and a single key-frame request restores the picture.
+                    Log.w(TAG, "video frame dropped sealed=${body.size} reason=${error.message}")
+                    listener.onCorruptMessage("frame decrypt failed")
+                    return
                 }
                 if (firstFrameLogged.compareAndSet(false, true)) {
                     Log.i(
                         TAG,
                         "video first decrypted frame sealed=${body.size} plain=${payload.size} " +
-                        "head=${payload.hexPrefix(16)}",
+                            "head=${payload.hexPrefix(16)}",
                     )
                 }
-                listener.onFrame(ScreenCodec.lengthPrefixedToAnnexB(payload, nalLengthSize))
+                try {
+                    listener.onFrame(ScreenCodec.lengthPrefixedToAnnexB(payload, nalLengthSize))
+                } catch (error: Exception) {
+                    // A decoder-side problem is recovered by the video pipeline itself; tearing the
+                    // CarPlay session down over it is what turns a hiccup into a disconnect.
+                    Log.e(TAG, "video frame could not be handed to the decoder", error)
+                    listener.onCorruptMessage("frame delivery failed")
+                }
             }
             OP_VIDEO_CONFIG -> {
-                val (codec, codecData) = ScreenCodec.detectConfig(body)
-                Log.i(TAG, "video codec config codec=$codec body=${body.size} data=${codecData.size}")
-                val lengthOffset = if (codec == VideoCodec.H265) 21 else 4
-                require(codecData.size > lengthOffset) { "Truncated video configuration" }
-                nalLengthSize = (codecData[lengthOffset].toInt() and 3) + 1
-                require(nalLengthSize != 3) { "Reserved NAL length size" }
-                listener.onCodec(codec)
-                listener.onConfig(codecData)
+                try {
+                    val (codec, codecData) = ScreenCodec.detectConfig(body)
+                    Log.i(TAG, "video codec config codec=$codec body=${body.size} data=${codecData.size}")
+                    val lengthOffset = if (codec == VideoCodec.H265) 21 else 4
+                    require(codecData.size > lengthOffset) { "Truncated video configuration" }
+                    nalLengthSize = (codecData[lengthOffset].toInt() and 3) + 1
+                    require(nalLengthSize != 3) { "Reserved NAL length size" }
+                    listener.onCodec(codec)
+                    listener.onConfig(codecData)
+                } catch (error: Exception) {
+                    // A malformed config used to propagate out of the socket loop and close the
+                    // session. Keep the stream alive and let the next config/key frame fix it.
+                    Log.w(TAG, "video config dropped body=${body.size} reason=${error.message}")
+                    listener.onCorruptMessage("config parse failed")
+                }
             }
         }
     }

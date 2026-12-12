@@ -85,6 +85,16 @@ class CarPlayMediaEngine(
                 override fun onCodec(codec: VideoCodec) = sink.onVideoCodec(type, codec)
                 override fun onConfig(codecData: ByteArray) = sink.onVideoConfig(type, codecData)
                 override fun onFrame(naluBytes: ByteArray) = sink.onVideoFrame(type, naluBytes)
+                override fun onCorruptMessage(reason: String) {
+                    // A dropped frame/config is recoverable: ask for a key frame instead of ending
+                    // the session the way a closed socket does.
+                    Log.w(TAG, "screen message dropped type=$type reason=$reason; requesting a key frame")
+                    try {
+                        session.sendCommand(mainScreenKeyFrameCommand())
+                    } catch (error: Throwable) {
+                        Log.w(TAG, "key frame request after a dropped message failed", error)
+                    }
+                }
                 override fun onClosed(cause: Throwable?) {
                     Log.w(
                         TAG,

@@ -18,6 +18,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
 import android.view.Surface
+import com.hpplay.airplay.AirPlayDisplaySettings
 import com.hpplay.airplay.AudioCodecKind
 import com.hpplay.airplay.AudioFormat
 import com.hpplay.airplay.MediaSink
@@ -39,6 +40,11 @@ class AndroidMediaSink(
     surface: Surface? = null,
     private val videoWidth: Int = 1280,
     private val videoHeight: Int = 720,
+    /**
+     * Frame rate advertised in the handshake. It reaches the decoder as its operating rate, which
+     * is what stops a 60 fps stream from being decoded in a power-saving/frame-dropping mode.
+     */
+    private val videoFps: Int = AirPlayDisplaySettings.DEFAULT_FPS,
     private val preferSoftwareHevcDecoder: Boolean = false,
     private val advancedAudioChannelMapping: Boolean = false,
     /** User override for the navigation bus; AUTO keeps the automatic audio-type mapping. */
@@ -270,6 +276,7 @@ class AndroidMediaSink(
                 surfaces[type] ?: defaultSurface,
                 videoWidth,
                 videoHeight,
+                videoFps,
                 preferSoftwareHevcDecoder,
                 requestKeyFrame = { videoRecoveryHandlers[type]?.invoke() ?: false },
             )
@@ -301,6 +308,7 @@ private class VideoDecoder(
     surface: Surface?,
     private val width: Int,
     private val height: Int,
+    private val fps: Int,
     private val preferSoftwareHevcDecoder: Boolean,
     private val requestKeyFrame: () -> Boolean,
 ) : Closeable {
@@ -319,6 +327,16 @@ private class VideoDecoder(
     private var maxOutputAgeUs = 0L
     private var needsKeyFrame = false
     private var lastKeyFrameRequestNs = 0L
+    /**
+     * Render clock for output pacing. CarPlay frames arrive as fast as the phone can encode them;
+     * handing every one of them to the window immediately lets the decoder run ahead of the display
+     * and the picture drifts further behind the touch input the longer the session runs. Pacing at
+     * the negotiated rate keeps a steady one-frame lead instead.
+     */
+    private var nextRenderNs = 0L
+    private val frameIntervalNs = 1_000_000_000L / fps.coerceIn(15, 120)
+    private var consecutiveInputStalls = 0
+    private var lastStallLogNs = 0L
     @Volatile private var requestedSurface: Surface? = surface
     private var outputSurface: Surface? = surface
     /**
@@ -372,10 +390,35 @@ private class VideoDecoder(
                     pump?.tick()
                     logVideoStats()
                     if (pump?.hasPending == true) {
-                        check(System.nanoTime() - pendingSinceNs < INPUT_STALL_NS) {
-                            "Video decoder input stalled; waiting for a new random access frame"
+                        val stalledNs = System.nanoTime() - pendingSinceNs
+                        if (stalledNs < INPUT_STALL_NS) {
+                            Thread.sleep(2)
+                            continue
                         }
-                        Thread.sleep(2)
+                        // A decoder that has no input buffer for this long is wedged (hardware
+                        // underrun, a burst of 4K frames on a 1080p unit). Throwing here used to
+                        // rebuild the decoder, which costs a visible freeze plus a key-frame round
+                        // trip; dropping just the stuck picture and asking for a new random access
+                        // point recovers the session in one frame instead.
+                        pump?.dropPending()
+                        needsKeyFrame = true
+                        syncGate = lastConfig?.let { VideoSyncGate(it.codec) }
+                        pendingSinceNs = System.nanoTime()
+                        consecutiveInputStalls++
+                        if (System.nanoTime() - lastStallLogNs > 1_000_000_000L) {
+                            lastStallLogNs = System.nanoTime()
+                            Log.w(
+                                TAG,
+                                "video decoder input stalled ${stalledNs / 1_000_000}ms; " +
+                                    "dropping frame and re-syncing (stall #$consecutiveInputStalls)",
+                            )
+                        }
+                        if (consecutiveInputStalls >= MAX_INPUT_STALLS_BEFORE_REBUILD) {
+                            consecutiveInputStalls = 0
+                            throw IllegalStateException(
+                                "Video decoder stalled $MAX_INPUT_STALLS_BEFORE_REBUILD times; rebuilding",
+                            )
+                        }
                         continue
                     }
                     if (heldFrame != null && outputSurface == null) {
@@ -451,6 +494,9 @@ private class VideoDecoder(
             if (parameters.colorRange != -1) setInteger(MediaFormat.KEY_COLOR_RANGE, parameters.colorRange)
             if (parameters.colorTransfer != -1) setInteger(MediaFormat.KEY_COLOR_TRANSFER, parameters.colorTransfer)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
+            // Tell the codec which rate to sustain. Without the hint several head-unit decoders sit
+            // in their lowest power mode, which is fine at 30 fps but drops reference frames at 60.
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps.coerceIn(15, 120))
         }
         val next = createDecoder(mime)
         try {
@@ -458,17 +504,36 @@ private class VideoDecoder(
                 next.codecInfo.getCapabilitiesForType(mime)
                     .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
             ) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-            next.configure(format, surface, null, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                format.setInteger(MediaFormat.KEY_OPERATING_RATE, fps.coerceIn(15, 120))
+            }
+            try {
+                next.configure(format, surface, null, 0)
+            } catch (error: Exception) {
+                // Old codecs reject the operating-rate hint outright. -1 means "no hint", so the
+                // same format can be retried instead of failing the whole stream.
+                if (!format.containsKey(MediaFormat.KEY_OPERATING_RATE)) throw error
+                Log.w(TAG, "video decoder rejected operatingRate=${fps}fps; retrying without it", error)
+                format.setInteger(MediaFormat.KEY_OPERATING_RATE, -1)
+                next.configure(format, surface, null, 0)
+            }
             next.start()
         } catch (error: Exception) {
             next.release()
             throw error
         }
+        nextRenderNs = 0L
         decoder = next
         syncGate = VideoSyncGate(codec)
         pump = VideoDecodePump(object : VideoDecodePump.Port {
             override fun drain() = drainOutput(next)
             override fun queue(bytes: ByteArray, presentationTimeUs: Long): Boolean {
+                if (bytes.size > MAX_INPUT_SIZE) {
+                    // Only a corrupt length prefix can produce this; dropping it keeps the decoder
+                    // alive and the next key frame restores the picture.
+                    Log.w(TAG, "video access unit too large for decoder input (${bytes.size} bytes)")
+                    return true
+                }
                 val index = next.dequeueInputBuffer(0)
                 if (index < 0) {
                     inputRetries++
@@ -553,7 +618,13 @@ private class VideoDecoder(
         }
         val activePump = pump ?: return
         val annexB = MediaCodecSupport.toAnnexB(frame.nalus)
-        require(annexB.isNotEmpty()) { "Malformed video access unit" }
+        if (annexB.isEmpty()) {
+            // A truncated access unit (line noise, a frame split across a re-connect) is not worth
+            // rebuilding the decoder for; skip it and let the next random access point resync.
+            Log.w(TAG, "malformed video access unit dropped bytes=${frame.nalus.size}")
+            needsKeyFrame = true
+            return
+        }
         if (syncGate?.accept(annexB) != true) {
             // RASL intentionally skipped after CRA does not mean sync was lost.
             if (syncGate?.waitingForRandomAccess == true) {
@@ -569,6 +640,7 @@ private class VideoDecoder(
         }
         lastPtsUs = maxOf(lastPtsUs + 1, frame.receivedUs)
         activePump.submit(annexB, lastPtsUs)
+        consecutiveInputStalls = 0
         pendingSinceNs = System.nanoTime()
         activePump.tick()
     }
@@ -585,7 +657,21 @@ private class VideoDecoder(
                         info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
                     outputCount++
                     maxOutputAgeUs = maxOf(maxOutputAgeUs, System.nanoTime() / 1000 - info.presentationTimeUs)
-                    codec.releaseOutputBuffer(index, render)
+                    if (render) {
+                        // Pace to the negotiated rate so the decoder cannot run ahead of the
+                        // display and pile up seconds of latency over a long session. A pipeline
+                        // that fell behind (stall, resume) resets to "render now" instead of
+                        // sprinting through a backlog.
+                        val now = System.nanoTime()
+                        if (nextRenderNs == 0L || nextRenderNs < now - 4 * frameIntervalNs) {
+                            nextRenderNs = now
+                        }
+                        val scheduled = if (nextRenderNs < now) now else nextRenderNs
+                        codec.releaseOutputBuffer(index, scheduled)
+                        nextRenderNs = scheduled + frameIntervalNs
+                    } else {
+                        codec.releaseOutputBuffer(index, false)
+                    }
                     if (render && !renderedFrameLogged) {
                         renderedFrameLogged = true
                         Log.i(TAG, "video decoder rendered first frame bytes=${info.size}")
@@ -634,6 +720,8 @@ private class VideoDecoder(
         decoder = null
         pump = null
         syncGate = null
+        nextRenderNs = 0L
+        consecutiveInputStalls = 0
         if (codec != null) {
             // A decoder that is rebuilt after the surface was recreated must start from a random
             // access picture; otherwise the phone keeps sending P frames of a GOP we no longer
@@ -677,7 +765,8 @@ private class VideoDecoder(
     private companion object {
         const val TAG = "hplay-usb"
         const val MAX_INPUT_SIZE = 8 * 1024 * 1024
-        const val INPUT_STALL_NS = 2_000_000_000L
+        const val INPUT_STALL_NS = 1_500_000_000L
+        const val MAX_INPUT_STALLS_BEFORE_REBUILD = 3
         const val KEY_FRAME_REQUEST_INTERVAL_NS = 2_000_000_000L
         val START_CODE = byteArrayOf(0x00, 0x00, 0x00, 0x01)
     }

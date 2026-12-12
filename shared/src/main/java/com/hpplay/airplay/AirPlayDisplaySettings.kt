@@ -47,7 +47,13 @@ object AirPlayDisplaySettings {
     const val MIN_FPS = 30
     const val MAX_FPS = 60
     const val FPS_STEP = 5
-    const val DEFAULT_FPS = MAX_FPS
+
+    /**
+     * 30 fps by default: a CarPlay screen mostly repaints navigation and lists, where 30 fps is
+     * indistinguishable, while the halved decode/render load is the difference between a smooth
+     * session and one that backs up on a head unit. 60 fps stays available for animation-heavy use.
+     */
+    const val DEFAULT_FPS = MIN_FPS
 
     const val MIN_WIDTH_PHYSICAL_MM = 100
     const val MAX_WIDTH_PHYSICAL_MM = 400

@@ -8,7 +8,18 @@ object CarPlayDisplayScale {
     const val MAX_TENTHS = 10
     const val DEFAULT_TENTHS = MAX_TENTHS
 
+    /**
+     * The scale used by "adaptive resolution": the advertised canvas is exactly the window the
+     * video is drawn into, so the phone renders one pixel per screen pixel and nothing is upscaled
+     * or letterboxed afterwards.
+     */
+    const val AUTO_TENTHS = MAX_TENTHS
+
     fun sanitize(tenths: Int): Int = tenths.coerceIn(MIN_TENTHS, MAX_TENTHS)
+
+    /** The scale a handshake should actually use: adaptive mode always tracks the window 1:1. */
+    fun effectiveTenths(auto: Boolean, tenths: Int): Int =
+        if (auto) AUTO_TENTHS else sanitize(tenths)
 
     fun label(tenths: Int): String {
         val value = sanitize(tenths)

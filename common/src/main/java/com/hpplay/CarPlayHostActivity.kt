@@ -137,6 +137,7 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         val safeAreaRect: SafeAreaRect?,
         val customIconBytes: ByteArray?,
         val displayScaleTenths: Int,
+        val displayScaleAuto: Boolean,
         val fps: Int,
         val widthPhysicalMm: Int,
         val sizePercent: Int,
@@ -413,6 +414,15 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
     private var activeDisplaySize: DisplaySize? = null
     private var pendingDisplaySize: DisplaySize? = null
     private var displayScaleTenths = CarPlayDisplayScale.DEFAULT_TENTHS
+    /** Adaptive resolution (default): advertise the window 1:1 instead of a fixed 1080p/720p canvas. */
+    private var displayScaleAuto = true
+    /**
+     * Scale actually used for the handshake and the preview. Adaptive mode always resolves to 1.0x,
+     * so the canvas follows the window — including after the car is moved to a panel of a different
+     * size — without the user having to touch the slider again.
+     */
+    private val effectiveDisplayScaleTenths: Int
+        get() = CarPlayDisplayScale.effectiveTenths(displayScaleAuto, displayScaleTenths)
     private var hevcEnabled = true
     private var hevcSoftwareDecoderEnabled = false
     private var advancedAudioChannelMappingSupported = false
@@ -759,6 +769,7 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
 
     private fun loadPersistedSettings() {
         displayScaleTenths = AirPlayPersistence.loadDisplayScaleTenths(this)
+        displayScaleAuto = AirPlayPersistence.loadDisplayScaleAuto(this)
         themeMode = com.hpplay.rail.StatusRailSettings.loadThemeMode(this)
         bandStyle = com.hpplay.rail.StatusRailSettings.loadBandStyle(this)
         hevcEnabled = AirPlayPersistence.loadHevcEnabled(this)
@@ -3893,8 +3904,34 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
     private fun buildDisplayCategory(): View {
         val rows = SettingsRows(this, palette)
         val body = settingsBody()
-        body.addView(rows.section(getString(R.string.settings_resolution), listOf(
-            rows.segment(
+        val resolutionRows = mutableListOf<View>()
+        resolutionRows += rows.switch(
+            labelText = getString(R.string.settings_resolution_auto),
+            description = getString(R.string.settings_resolution_auto_desc),
+            checked = displayScaleAuto,
+        ) { checked ->
+            displayScaleAuto = checked
+            appendLog(
+                "Adaptive resolution " + (if (checked) "enabled (1:1 with the window)" else "disabled") +
+                    "; applies at the next connection",
+            )
+            updateResolutionMenu()
+            markSettingsDirty()
+            // The manual controls only make sense with adaptive mode off, so rebuild the panel
+            // instead of leaving a slider that would be silently ignored.
+            rebuildSettingsMenuForTheme()
+        }
+        if (displayScaleAuto) {
+            val size = activeDisplaySize ?: currentActivitySize()
+            resolutionRows += rows.note(
+                if (size == null) {
+                    getString(R.string.settings_resolution_auto_active_unknown)
+                } else {
+                    getString(R.string.settings_resolution_auto_active, size.width, size.height)
+                },
+            )
+        } else {
+            resolutionRows += rows.segment(
                 labelText = getString(R.string.settings_resolution_preset),
                 options = listOf(
                     SettingsRows.Option(
@@ -3918,8 +3955,8 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
                 updateResolutionMenu()
                 markSettingsDirty()
                 saveSettingsAndReconnect()
-            },
-            rows.slider(
+            }
+            resolutionRows += rows.slider(
                 labelText = getString(R.string.settings_resolution),
                 values = (CarPlayDisplayScale.MIN_TENTHS..CarPlayDisplayScale.MAX_TENTHS).toList(),
                 selectedValue = displayScaleTenths,
@@ -3929,22 +3966,27 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
                     updateResolutionMenu()
                     markSettingsDirty()
                 },
-            ),
-            rows.slider(
-                labelText = getString(R.string.settings_frame_rate),
-                values = (
-                    AirPlayDisplaySettings.MIN_FPS..AirPlayDisplaySettings.MAX_FPS
-                        step AirPlayDisplaySettings.FPS_STEP
-                    ).toList(),
-                selectedValue = fps,
-                label = { getString(R.string.settings_frame_rate_value, it) },
-                onValueChanged = { value ->
-                    fps = value
-                    updateResolutionMenu()
-                    markSettingsDirty()
-                },
-            ),
-        )))
+            )
+        }
+        resolutionRows += rows.slider(
+            labelText = getString(R.string.settings_frame_rate),
+            values = (
+                AirPlayDisplaySettings.MIN_FPS..AirPlayDisplaySettings.MAX_FPS
+                    step AirPlayDisplaySettings.FPS_STEP
+                ).toList(),
+            selectedValue = fps,
+            label = { getString(R.string.settings_frame_rate_value, it) },
+            onValueChanged = { value ->
+                fps = value
+                // Remember that this is a deliberate choice: upgrading installs that never touched
+                // the control move to the calmer 30 fps default instead of keeping the old 60.
+                AirPlayPersistence.markFpsChosen(this)
+                updateResolutionMenu()
+                markSettingsDirty()
+            },
+        )
+        resolutionRows += rows.note(getString(R.string.settings_frame_rate_hint))
+        body.addView(rows.section(getString(R.string.settings_resolution), resolutionRows))
         body.addView(rows.section(getString(R.string.settings_carplay_size), listOf(
             rows.segment(
                 labelText = getString(R.string.settings_carplay_size),
@@ -5155,6 +5197,7 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         AirPlayPersistence.saveBluetoothAudioOutput(this, bluetoothAudioOutput)
         AirPlayPersistence.saveMicrophoneGainPercent(this, microphoneGainPercent)
         AirPlayPersistence.saveDisplayScaleTenths(this, displayScaleTenths)
+        AirPlayPersistence.saveDisplayScaleAuto(this, displayScaleAuto)
         AirPlayPersistence.saveFps(this, fps)
         AirPlayPersistence.saveWidthPhysicalMm(this, widthPhysicalMm)
         AirPlayPersistence.saveSizePercent(this, sizePercent)
@@ -5199,6 +5242,7 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
             },
             customIconBytes = customIconBytes,
             displayScaleTenths = displayScaleTenths,
+            displayScaleAuto = displayScaleAuto,
             fps = fps,
             widthPhysicalMm = widthPhysicalMm,
             sizePercent = sizePercent,
@@ -5219,6 +5263,7 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         // loadPersistedSettings only refreshes the saved values; the display/window fields may have
         // been edited but not persisted yet, so put the captured baseline back explicitly.
         displayScaleTenths = baseline.displayScaleTenths
+        displayScaleAuto = baseline.displayScaleAuto
         fps = baseline.fps
         widthPhysicalMm = baseline.widthPhysicalMm
         sizePercent = baseline.sizePercent
@@ -6035,6 +6080,11 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         syncHotspotStatusPill()
     }
 
+    /** "Adaptive" when the handshake follows the window, otherwise the manual scale ("0.7x"). */
+    private fun displayScaleLabel(): String =
+        if (displayScaleAuto) getString(R.string.settings_resolution_auto_short)
+        else CarPlayDisplayScale.label(displayScaleTenths)
+
     private fun updateResolutionMenu() {
         val native = activeDisplaySize ?: currentActivitySize()
         val resolution = if (native == null) {
@@ -6047,7 +6097,7 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
                     widthPhysicalMm = widthPhysicalMm,
                     fps = fps,
                 ),
-                displayScaleTenths,
+                effectiveDisplayScaleTenths,
             )
             getString(
                 R.string.preview_handshake,
@@ -6209,7 +6259,7 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         )
         val scaledDisplay = CarPlayDisplayScale.apply(
             baseDisplay,
-            displayScaleTenths,
+            effectiveDisplayScaleTenths,
         )
         // Dock placement: a fixed edge (bottom / driver's side) declares one full-screen view area
         // per edge so the iPhone draws its dock on that edge (not the sides) and can switch live.
@@ -6699,6 +6749,9 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         surface = null,
         videoWidth = videoWidth,
         videoHeight = videoHeight,
+        // The decoder sizes its operating rate from this, which is what keeps 60 fps from being
+        // decoded in a power-saving mode and falling behind.
+        videoFps = fps,
         preferSoftwareHevcDecoder = hevcSoftwareDecoderEnabled,
         advancedAudioChannelMapping = advancedAudioChannelMapping,
         navigationChannelOverride = navigationChannelOverride,
@@ -6860,7 +6913,7 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         appendLog(
             "Starting CarPlay controller at ${size.width}x${size.height} -> " +
                 "${airPlayConfig.main.widthPixels}x${airPlayConfig.main.heightPixels} " +
-                "(${CarPlayDisplayScale.label(displayScaleTenths)}) " +
+                "(${displayScaleLabel()}) " +
                 "physical=${airPlayConfig.main.widthPhysicalMm}x" +
                 "${airPlayConfig.main.heightPhysicalMm}mm " +
                 "video=${if (airPlayConfig.hevc) "HEVC" else "H.264"} " +
@@ -6878,7 +6931,7 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
             TAG,
             "starting controller display=${size.width}x${size.height} " +
                 "negotiated=${airPlayConfig.main.widthPixels}x${airPlayConfig.main.heightPixels} " +
-                "scale=${CarPlayDisplayScale.label(displayScaleTenths)} " +
+                "scale=${displayScaleLabel()} " +
                 "hevc=${airPlayConfig.hevc} " +
                 "softwareHevc=${airPlayConfig.hevc && hevcSoftwareDecoderEnabled} " +
                 "microphone=${airPlayConfig.microphone} " +
@@ -7263,7 +7316,7 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         clearScreenLogs()
         appendLog(
             "$prefix; starting a fresh handshake at " +
-                "${CarPlayDisplayScale.label(displayScaleTenths)} with " +
+                "${displayScaleLabel()} with " +
                 (if (hevcEnabled) "HEVC (H.265)" else "H.264") +
                 ", MFI ${mfiTargetLabel(mfiTarget)}" +
                 ", Wi-Fi session ${hotspotModeLabel(wirelessHotspotMode)}",
