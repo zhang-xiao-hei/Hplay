@@ -32,6 +32,8 @@ internal class CarPlayArtwork(
 internal object CarPlayMediaSessionBridge {
     private var owner: Any? = null
     private var commandSink: ((Iap2MediaRemoteCommand) -> Boolean)? = null
+    /** Absorbs duplicate presses and holds a press until the phone's media session is live. */
+    private val commandGate = MediaCommandGate()
     private var snapshot = CarPlayMediaSnapshot()
     private var cachedArtwork: CarPlayArtwork? = null
     private var observer: ((CarPlayMediaSnapshot) -> Unit)? = null
@@ -44,6 +46,7 @@ internal object CarPlayMediaSessionBridge {
         val update = synchronized(this) {
             this.owner = owner
             this.commandSink = commandSink
+            commandGate.clear()
             snapshot = CarPlayMediaSnapshot()
             cachedArtwork = null
             observer to snapshot
@@ -59,6 +62,7 @@ internal object CarPlayMediaSessionBridge {
             if (this.owner !== owner) return
             this.owner = null
             commandSink = null
+            commandGate.clear()
             snapshot = CarPlayMediaSnapshot()
             cachedArtwork = null
             observer to snapshot
@@ -98,8 +102,10 @@ internal object CarPlayMediaSessionBridge {
             cachedArtwork?.fileTransferId == fileTransferId
     }
 
-    fun setControlsAvailable(owner: Any, available: Boolean) = update(owner) {
-        it.copy(controlsAvailable = available)
+    fun setControlsAvailable(owner: Any, available: Boolean) {
+        update(owner) { it.copy(controlsAvailable = available) }
+        // The phone just opened its media-remote session: replay a press that arrived too early.
+        if (available) flushHeldCommand()
     }
 
     fun observe(observer: ((CarPlayMediaSnapshot) -> Unit)?) {
@@ -110,8 +116,36 @@ internal object CarPlayMediaSessionBridge {
         observer?.invoke(initial)
     }
 
-    fun send(command: Iap2MediaRemoteCommand): Boolean =
-        synchronized(this) { commandSink }?.invoke(command) == true
+    fun send(command: Iap2MediaRemoteCommand): Boolean = synchronized(this) {
+        val now = System.currentTimeMillis()
+        // A second identical press moments later is the same wheel press arriving twice, not a
+        // deliberate double tap: report success so the caller does not treat it as a failure.
+        if (!commandGate.accept(command, now)) return@synchronized true
+        val sink = commandSink
+        if (sink != null && sink(command)) return@synchronized true
+        commandGate.hold(command, now)
+        false
+    }
+
+    /** Playback state last reported by the phone; false before anything has been reported. */
+    fun isPlaybackActive(): Boolean = synchronized(this) {
+        when (snapshot.nowPlaying?.status) {
+            Iap2PlaybackStatus.PLAYING,
+            Iap2PlaybackStatus.SEEKING_FORWARD,
+            Iap2PlaybackStatus.SEEKING_BACKWARD,
+            -> true
+            else -> false
+        }
+    }
+
+    private fun flushHeldCommand() {
+        synchronized(this) {
+            val now = System.currentTimeMillis()
+            val command = commandGate.takeHeld(now) ?: return
+            val sink = commandSink ?: return
+            if (!sink(command)) commandGate.hold(command, now)
+        }
+    }
 
     private inline fun update(owner: Any, transform: (CarPlayMediaSnapshot) -> CarPlayMediaSnapshot) {
         val update = synchronized(this) {
@@ -186,11 +220,15 @@ private class CarPlayRemotePlayer(
         val nowPlaying = snapshot.nowPlaying
         val commands = Player.Commands.Builder()
             .addAllReadOnlyCommands()
-            .addIf(Player.COMMAND_PLAY_PAUSE, snapshot.controlsAvailable)
-            .addIf(Player.COMMAND_SEEK_TO_NEXT, snapshot.controlsAvailable)
-            .addIf(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, snapshot.controlsAvailable)
-            .addIf(Player.COMMAND_SEEK_TO_PREVIOUS, snapshot.controlsAvailable)
-            .addIf(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, snapshot.controlsAvailable)
+            // Advertised unconditionally. Gating them on the phone's media-remote session meant a
+            // wheel press did nothing at all until a music app had reported a track, which is what
+            // made the buttons feel intermittently dead; a press that cannot be delivered yet is
+            // held by the bridge instead of being dropped.
+            .add(Player.COMMAND_PLAY_PAUSE)
+            .add(Player.COMMAND_SEEK_TO_NEXT)
+            .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
             .build()
         val state = State.Builder()
             .setAvailableCommands(commands)
@@ -315,4 +353,28 @@ private class CarPlayRemotePlayer(
         const val PREVIOUS_UID = "carplay-previous"
         const val NEXT_UID = "carplay-next"
     }
+}
+
+/**
+ * Media transport entry point for the head unit's own buttons (steering wheel, panel keys).
+ *
+ * The host activity lives in another Gradle module, so this stays a small public facade over the
+ * module-private [CarPlayMediaSessionBridge]. Every call returns false when no CarPlay controller
+ * is running, and any press that cannot be delivered yet is held briefly rather than dropped.
+ */
+object CarPlayMediaKeys {
+    fun next(): Boolean = CarPlayMediaSessionBridge.send(Iap2MediaRemoteCommand.NEXT)
+
+    fun previous(): Boolean = CarPlayMediaSessionBridge.send(Iap2MediaRemoteCommand.PREVIOUS)
+
+    fun play(): Boolean = CarPlayMediaSessionBridge.send(Iap2MediaRemoteCommand.PLAY)
+
+    fun pause(): Boolean = CarPlayMediaSessionBridge.send(Iap2MediaRemoteCommand.PAUSE)
+
+    /**
+     * A single play/pause key. The HID descriptor exposes separate Play and Pause bits, so the
+     * key has to be resolved against the playback state the phone last reported.
+     */
+    fun playPause(): Boolean =
+        if (CarPlayMediaSessionBridge.isPlaybackActive()) pause() else play()
 }
