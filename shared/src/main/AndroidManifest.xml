@@ -80,6 +80,16 @@
             </intent-filter>
         </service>
 
+        <!-- 方向盘按键的广播通道：有些车机把按键转成 ACTION_MEDIA_BUTTON 广播而不是窗口按键事件，
+             声明这个接收器后即使我们的界面在后台也能收到（Media3 的会话也靠它兜住 PendingIntent）。 -->
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name="com.hpplay.media.CarPlayMediaSessionService"
             android:exported="true"

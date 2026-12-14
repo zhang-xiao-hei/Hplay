@@ -1,9 +1,14 @@
 package com.hpplay.media
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import android.view.KeyEvent
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -165,6 +170,23 @@ class CarPlayMediaSessionService : MediaSessionService() {
     private lateinit var session: MediaSession
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    /**
+     * Some head units turn a wheel press into an `ACTION_MEDIA_BUTTON` broadcast instead of a key
+     * event on the focused window. The media session only sees those while this process is the
+     * system's chosen media client, so the broadcast is caught here as well: it keeps working while
+     * our UI is in the background, which the window path cannot do.
+     */
+    private val mediaButtonReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_MEDIA_BUTTON) return
+            @Suppress("DEPRECATION")
+            val event = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT) as? KeyEvent ?: return
+            if (CarPlayMediaKeys.handleKeyEvent(event, source = "broadcast")) {
+                Log.i(TAG, "media button via broadcast key=${KeyEvent.keyCodeToString(event.keyCode)}")
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         player = CarPlayRemotePlayer(Looper.getMainLooper(), CarPlayMediaSessionBridge::send)
@@ -174,11 +196,25 @@ class CarPlayMediaSessionService : MediaSessionService() {
         CarPlayMediaSessionBridge.observe { snapshot ->
             mainHandler.post { player.update(snapshot) }
         }
+        runCatching {
+            val filter = IntentFilter(Intent.ACTION_MEDIA_BUTTON)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(mediaButtonReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(mediaButtonReceiver, filter)
+            }
+        }.onFailure { Log.w(TAG, "media button receiver unavailable", it) }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession = session
 
+    private companion object {
+        const val TAG = "CarPlayMediaSession"
+    }
+
     override fun onDestroy() {
+        runCatching { unregisterReceiver(mediaButtonReceiver) }
         CarPlayMediaSessionBridge.observe(null)
         player.release()
         session.release()
@@ -230,34 +266,48 @@ private class CarPlayRemotePlayer(
             .add(Player.COMMAND_SEEK_TO_PREVIOUS)
             .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
             .build()
+        // READY with a placeholder item even before the phone reports anything. A session that sits
+        // in IDLE answers the wheel's play press with prepare() instead of play() (which is why the
+        // user still had to start playback by hand), and has no playlist for previous/next to act on.
         val state = State.Builder()
             .setAvailableCommands(commands)
             .setPlayWhenReady(
-                nowPlaying?.status.isPlaybackActive(),
+                nowPlaying?.status.isPlaybackActive() ?: false,
                 Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE,
             )
-            .setPlaybackState(
-                if (nowPlaying == null || nowPlaying.status == Iap2PlaybackStatus.STOPPED) {
-                    Player.STATE_IDLE
-                } else {
-                    Player.STATE_READY
-                },
-            )
-        if (nowPlaying != null) {
+            .setPlaybackState(Player.STATE_READY)
             // Internal sentinels keep standard previous/next commands callable around the current item.
-            state.setPlaylist(playlist(nowPlaying, snapshot.artwork))
-                .setCurrentMediaItemIndex(1)
-                .setContentPositionMs(
-                    PositionSupplier.getExtrapolating(
-                        nowPlaying.currentPositionMillis(),
-                        if (nowPlaying.status == Iap2PlaybackStatus.PLAYING) 1f else 0f,
-                    ),
-                )
+            .setPlaylist(playlist(nowPlaying, snapshot.artwork))
+            .setCurrentMediaItemIndex(1)
+        if (nowPlaying != null) {
+            state.setContentPositionMs(
+                PositionSupplier.getExtrapolating(
+                    nowPlaying.currentPositionMillis(),
+                    if (nowPlaying.status == Iap2PlaybackStatus.PLAYING) 1f else 0f,
+                ),
+            )
         }
-        return state.build()
+        return runCatching { state.build() }.getOrElse { error ->
+            // A state Media3 refuses must not take the session down: without a session the wheel has
+            // nothing to talk to at all, so fall back to the plain shape and say so in the log.
+            Log.w(TAG, "media state rejected, falling back to an idle session", error)
+            State.Builder()
+                .setAvailableCommands(commands)
+                .setPlaybackState(Player.STATE_IDLE)
+                .build()
+        }
     }
 
     override fun getPlaceholderState(suggestedPlaceholderState: State): State = state
+
+    /**
+     * From IDLE the media session answers a play press with prepare() rather than play(), so the
+     * command has to be forwarded here as well; otherwise the press is silently swallowed.
+     */
+    override fun handlePrepare(): ListenableFuture<*> {
+        send(Iap2MediaRemoteCommand.PLAY)
+        return Futures.immediateVoidFuture()
+    }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         if (playWhenReady != snapshot.nowPlaying?.status.isPlaybackActive()) {
@@ -284,21 +334,21 @@ private class CarPlayRemotePlayer(
     }
 
     private fun playlist(
-        nowPlaying: Iap2NowPlayingState,
+        nowPlaying: Iap2NowPlayingState?,
         artwork: CarPlayArtwork?,
     ): List<MediaItemData> {
         val nextKey = MetadataKey(
-            title = nowPlaying.title ?: nowPlaying.appName,
-            artist = nowPlaying.artist,
-            album = nowPlaying.album,
-            durationMillis = nowPlaying.durationMillis,
-            queueIndex = nowPlaying.queueIndex,
-            queueCount = nowPlaying.queueCount,
+            title = nowPlaying?.title ?: nowPlaying?.appName,
+            artist = nowPlaying?.artist,
+            album = nowPlaying?.album,
+            durationMillis = nowPlaying?.durationMillis,
+            queueIndex = nowPlaying?.queueIndex,
+            queueCount = nowPlaying?.queueCount,
             artwork = artwork,
         )
         playlist?.takeIf { metadataKey == nextKey }?.let { return it }
 
-        val metadata = nowPlaying.toMediaMetadata(artwork)
+        val metadata = nowPlaying?.toMediaMetadata(artwork) ?: placeholderMetadata()
         val mediaItem = MediaItem.Builder()
             .setMediaId(MEDIA_ID)
             .setMediaMetadata(metadata)
@@ -306,7 +356,7 @@ private class CarPlayRemotePlayer(
         val itemData = MediaItemData.Builder(MEDIA_ID)
             .setMediaItem(mediaItem)
             .setMediaMetadata(metadata)
-            .setDurationUs(nowPlaying.durationMillis?.times(1_000) ?: C.TIME_UNSET)
+            .setDurationUs(nowPlaying?.durationMillis?.times(1_000) ?: C.TIME_UNSET)
             .build()
         return listOf(
             itemData.buildUpon().setUid(PREVIOUS_UID).build(),
@@ -317,6 +367,13 @@ private class CarPlayRemotePlayer(
             playlist = it
         }
     }
+
+    /** What the session shows until the phone reports a track; it exists so commands have a target. */
+    private fun placeholderMetadata(): MediaMetadata =
+        MediaMetadata.Builder()
+            .setTitle(PLACEHOLDER_TITLE)
+            .setIsPlayable(true)
+            .build()
 
     private fun Iap2NowPlayingState.toMediaMetadata(artwork: CarPlayArtwork?): MediaMetadata =
         MediaMetadata.Builder()
@@ -349,7 +406,9 @@ private class CarPlayRemotePlayer(
             this == Iap2PlaybackStatus.SEEKING_BACKWARD
 
     private companion object {
+        const val TAG = "CarPlayRemotePlayer"
         const val MEDIA_ID = "carplay-now-playing"
+        const val PLACEHOLDER_TITLE = "CarPlay"
         const val PREVIOUS_UID = "carplay-previous"
         const val NEXT_UID = "carplay-next"
     }
@@ -358,11 +417,42 @@ private class CarPlayRemotePlayer(
 /**
  * Media transport entry point for the head unit's own buttons (steering wheel, panel keys).
  *
- * The host activity lives in another Gradle module, so this stays a small public facade over the
- * module-private [CarPlayMediaSessionBridge]. Every call returns false when no CarPlay controller
- * is running, and any press that cannot be delivered yet is held briefly rather than dropped.
+ * The head unit reaches us through three different channels and all of them end up here:
+ * the focused window's key events (forwarded by the host activity), the media session's own
+ * transport commands, and an `ACTION_MEDIA_BUTTON` broadcast (caught by the session service, which
+ * is what still works while our UI is in the background). Keeping the key mapping in one place is
+ * also what stops the channels from disagreeing about what "next" means.
  */
 object CarPlayMediaKeys {
+    private const val TAG = "CarPlayMediaKeys"
+
+    /** True when [keyCode] is a transport button we take over; the release edge is swallowed too. */
+    fun handlesKeyCode(keyCode: Int): Boolean = commandForKeyCode(keyCode) != null
+
+    /**
+     * Translate one key event into an iAP2 media command.
+     *
+     * Only the press edge with no auto-repeat produces a command: holding a wheel button would
+     * otherwise skip through the whole playlist. Returns true when this was a transport press.
+     */
+    fun handleKeyEvent(event: KeyEvent, source: String = "window"): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return false
+        val command = commandForKeyCode(event.keyCode) ?: return false
+        val sent = when (command) {
+            Command.PLAY -> play()
+            Command.PAUSE -> pause()
+            Command.PLAY_PAUSE -> playPause()
+            Command.NEXT -> next()
+            Command.PREVIOUS -> previous()
+        }
+        Log.i(
+            TAG,
+            "steering key=$source/${KeyEvent.keyCodeToString(event.keyCode)} sent=$sent " +
+                "playing=${CarPlayMediaSessionBridge.isPlaybackActive()}",
+        )
+        return true
+    }
+
     fun next(): Boolean = CarPlayMediaSessionBridge.send(Iap2MediaRemoteCommand.NEXT)
 
     fun previous(): Boolean = CarPlayMediaSessionBridge.send(Iap2MediaRemoteCommand.PREVIOUS)
@@ -377,4 +467,32 @@ object CarPlayMediaKeys {
      */
     fun playPause(): Boolean =
         if (CarPlayMediaSessionBridge.isPlaybackActive()) pause() else play()
+
+    private enum class Command { PLAY, PAUSE, PLAY_PAUSE, NEXT, PREVIOUS }
+
+    private fun commandForKeyCode(keyCode: Int): Command? = when (keyCode) {
+        KeyEvent.KEYCODE_MEDIA_NEXT,
+        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+        KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD,
+        KeyEvent.KEYCODE_MEDIA_STEP_FORWARD,
+        -> Command.NEXT
+
+        KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+        KeyEvent.KEYCODE_MEDIA_REWIND,
+        KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD,
+        KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD,
+        -> Command.PREVIOUS
+
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+        KeyEvent.KEYCODE_HEADSETHOOK,
+        -> Command.PLAY_PAUSE
+
+        KeyEvent.KEYCODE_MEDIA_PLAY -> Command.PLAY
+
+        KeyEvent.KEYCODE_MEDIA_PAUSE,
+        KeyEvent.KEYCODE_MEDIA_STOP,
+        -> Command.PAUSE
+
+        else -> null
+    }
 }

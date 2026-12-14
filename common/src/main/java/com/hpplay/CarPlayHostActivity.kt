@@ -990,51 +990,21 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
     }
 
     /**
-     * 方向盘上的媒体键。
+     * 方向盘上的媒体键（焦点窗口这条路径）。
      *
-     * 车机上的「上一首/下一首/播放暂停」有两种到达方式：多数机型在系统策略层直接派给 MediaSession，
-     * 另一些 CAN 适配器则把按钮注入成当前焦点窗口的普通按键事件（以前我们完全没接，按下去毫无反应）。
-     * 这里把第二种路径兜住：只要 CarPlay 宿主在台前，按键就直接转成 iAP2 媒体指令发给 iPhone，
-     * 返回 true 也避免同一个按键再被原厂音乐 App 收到一次。
+     * 车机上的「上一首/下一首/播放暂停」有多种到达方式：多数机型在系统策略层直接派给 MediaSession，
+     * 一些 CAN 适配器把按钮注入成当前焦点窗口的普通按键事件，还有的转成 ACTION_MEDIA_BUTTON 广播。
+     * 键位映射与指令下发统一在 CarPlayMediaKeys 里，这里只负责把窗口这条路径接住：只要 CarPlay
+     * 控制器在跑，按键就转成 iAP2 媒体指令发给 iPhone，返回 true 也避免同一个按键再被原厂音乐 App
+     * 收到一次。后台时这个 Activity 收不到按键，由 MediaSession 与广播接收器兜住。
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (controller == null) return super.dispatchKeyEvent(event)
-        val command = mediaCommandFor(event.keyCode) ?: return super.dispatchKeyEvent(event)
-        // 只有按下的那一下触发；长按产生的重复事件吞掉，避免一路把歌切到底。
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            val sent = command()
-            appendLog(
-                "steering wheel ${KeyEvent.keyCodeToString(event.keyCode)} -> " +
-                    if (sent) "sent to iPhone" else "held until the phone media session is ready",
-            )
+        if (!CarPlayMediaKeys.handlesKeyCode(event.keyCode)) return super.dispatchKeyEvent(event)
+        if (CarPlayMediaKeys.handleKeyEvent(event, source = "window")) {
+            appendLog("steering wheel ${KeyEvent.keyCodeToString(event.keyCode)} -> forwarded to iPhone")
         }
         return true
-    }
-
-    private fun mediaCommandFor(keyCode: Int): (() -> Boolean)? = when (keyCode) {
-        KeyEvent.KEYCODE_MEDIA_NEXT,
-        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
-        KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD,
-        KeyEvent.KEYCODE_MEDIA_STEP_FORWARD,
-        -> CarPlayMediaKeys::next
-
-        KeyEvent.KEYCODE_MEDIA_PREVIOUS,
-        KeyEvent.KEYCODE_MEDIA_REWIND,
-        KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD,
-        KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD,
-        -> CarPlayMediaKeys::previous
-
-        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-        KeyEvent.KEYCODE_HEADSETHOOK,
-        -> CarPlayMediaKeys::playPause
-
-        KeyEvent.KEYCODE_MEDIA_PLAY -> CarPlayMediaKeys::play
-
-        KeyEvent.KEYCODE_MEDIA_PAUSE,
-        KeyEvent.KEYCODE_MEDIA_STOP,
-        -> CarPlayMediaKeys::pause
-
-        else -> null
     }
 
     override fun onPause() {

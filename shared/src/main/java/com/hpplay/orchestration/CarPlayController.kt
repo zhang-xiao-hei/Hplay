@@ -184,6 +184,8 @@ class CarPlayController(
         },
     )
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    /** Media transport commands get their own thread: a busy touch path must not delay a key press. */
+    private val mediaExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val touchExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val tunnelExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -457,10 +459,15 @@ class CarPlayController(
 
     private fun sendMediaRemoteCommand(command: Iap2MediaRemoteCommand): Boolean {
         if (closed) return false
-        val session = activeMediaRemoteSession ?: return false
+        val session = activeMediaRemoteSession ?: run {
+            // The press is held by the bridge and replayed once this session appears, so a log line
+            // here is the difference between "the wheel is dead" and "the phone was not ready yet".
+            debugLog("media command $command deferred: the phone has no media-remote session yet")
+            return false
+        }
         if (session.isClosed) return false
         return try {
-            touchExecutor.execute {
+            mediaExecutor.execute {
                 if (closed || activeMediaRemoteSession !== session || session.isClosed) return@execute
                 try {
                     session.send(Iap2HidMessages.mediaReport(command), MEDIA_REMOTE_SEND_TIMEOUT_MILLIS)
@@ -491,6 +498,7 @@ class CarPlayController(
         permissionPollGeneration += 1
         activeMediaRemoteSession = null
         CarPlayMediaSessionBridge.detach(appContext, this)
+        mediaExecutor.shutdownNow()
         touchExecutor.shutdownNow()
         tunnelExecutor.shutdownNow()
         val service = vpnService
@@ -2371,7 +2379,11 @@ class CarPlayController(
     companion object {
         private const val NOW_PLAYING_UPDATE = 0x5001
         private const val MEDIA_REMOTE_SEND_TIMEOUT_MILLIS = 2_000L
-        private const val HID_REPORT_HOLD_MILLIS = 50L
+        /**
+         * How long the button bit is held before the release report. Too short and the phone can
+         * dismiss the press as a glitch, which is what makes a key feel dead on the first try.
+         */
+        private const val HID_REPORT_HOLD_MILLIS = 90L
         private const val IAP2_IPHONE_UUID = "00000000-deca-fade-deca-deafdecacafe"
         private const val HOTSPOT_START_TIMEOUT_MILLIS = 60_000L
         private const val WIFI_P2P_START_TIMEOUT_MILLIS = 20_000L
