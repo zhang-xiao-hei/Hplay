@@ -1,0 +1,106 @@
+name: Apply 216
+
+on:
+  push:
+    branches: [apply-216]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - id: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - id: fetch
+        name: Fetch files from CDN
+        run: |
+          set -eo pipefail
+          dl() { url=$1; out=$2; exp=$3;
+            mkdir -p "$(dirname "$out")"
+            curl -sSL --http1.1 --retry 5 --retry-all-errors "$url" -o "$out" || \
+            wget -q --no-check-certificate -O "$out" "$url";
+            got=$(wc -c < "$out"); echo "$out -> $got (expect $exp)";
+            if [ "$got" != "$exp" ]; then echo "SIZE MISMATCH $out"; exit 1; fi; }
+          dl https://aka.doubaocdn.com/s/M6ShgdJJRQ carlife/src/main/java/com/hpplay/carlife/CarLifeController.kt 50039
+          dl https://aka.doubaocdn.com/s/Z6T97fvAxV carlife/src/main/java/com/hpplay/carlife/video/CarLifeVideoDecoder.kt 16426
+          dl https://aka.doubaocdn.com/s/jIYtKH1Au2 gradle.properties 1947
+          grep -n hplay.version gradle.properties
+          grep -c lastOnDemandRebuildAt carlife/src/main/java/com/hpplay/carlife/CarLifeController.kt
+          grep -c themeSender carlife/src/main/java/com/hpplay/carlife/CarLifeController.kt
+          grep -c onNeedsKeyframe carlife/src/main/java/com/hpplay/carlife/video/CarLifeVideoDecoder.kt
+          grep -c configuredWidth carlife/src/main/java/com/hpplay/carlife/video/CarLifeVideoDecoder.kt
+
+      - id: java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - id: sdk
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-37.0
+            build-tools;36.0.0
+            ndk;28.2.13676358
+            cmake;3.22.1
+
+      - id: gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - id: gate
+        name: Compile and unit test check
+        run: |
+          set -o pipefail
+          chmod +x ./gradlew
+          ./gradlew :shared:testDebugUnitTest :carlife:testDebugUnitTest :mobile:mergeReleaseResources :automotive:mergeReleaseResources :mobile:compileReleaseKotlin :automotive:compileReleaseKotlin --console=plain --stacktrace 2>&1 | tee gate.log
+
+      - id: push
+        name: Commit and push
+        run: |
+          set -e
+          git config user.name hplay-bot
+          git config user.email bot@hplay.local
+          git add -A
+          git commit -m "fix(carlife): decoder rebuild cooldown, keyframe resync, off-main theme push (1.10.4-nocarlink)"
+          git push origin HEAD:main
+          git log --oneline -2
+
+      - id: trigger
+        name: Start the release build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          gh workflow run build-apk.yml -R zhang-xiao-hei/Hplay --ref main -f variant=release
+          sleep 10
+          gh run list -R zhang-xiao-hei/Hplay --workflow build-apk.yml --limit 3 || true
+
+      - name: Report outcomes
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p rep
+          {
+            echo job=${{ job.status }}
+            echo checkout=${{ steps.checkout.outcome }}
+            echo fetch=${{ steps.fetch.outcome }}
+            echo gate=${{ steps.gate.outcome }}
+            echo push=${{ steps.push.outcome }}
+            echo trigger=${{ steps.trigger.outcome }}
+          } > rep/summary.txt
+          [ -f gate.log ] && tail -c 60000 gate.log > rep/gate.log || true
+          gh release view diag-216 -R zhang-xiao-hei/Hplay >/dev/null 2>&1 || \
+            gh release create diag-216 -R zhang-xiao-hei/Hplay --title diag-216 --notes diagnostics
+          gh release upload diag-216 rep/summary.txt rep/gate.log -R zhang-xiao-hei/Hplay --clobber || true
