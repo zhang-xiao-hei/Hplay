@@ -228,6 +228,7 @@ class CarLifeController(
         stopping = true
         dayNight?.stop()
         dayNight = null
+        themeExecutor.shutdownNow()
         linkUp.set(false)
         teardownMedia()
         scheduler.shutdownNow()
@@ -840,9 +841,28 @@ class CarLifeController(
      * 现在就地补建解码器，并让手机复位编码器重发 SPS/PPS/IDR，保证立刻出画。
      */
     private fun rebuildDecoderOnDemand(): CarLifeVideoDecoder? {
+        // 手机还在推流、解码器却起不来时，这里原来每收到一帧就 release + 新建一次 MediaCodec
+        // （30~60 次/秒），每次都还带两条“复位编码器”命令。媒体服务会被这种重建风暴拖死，
+        // 整机表现为卡死、看门狗重启。冷却期内只丢帧，等下一次窗口再重建。
+        val now = System.currentTimeMillis()
+        if (now - lastOnDemandRebuildAt < DECODER_REBUILD_MIN_INTERVAL_MS) {
+            if (now - lastOnDemandSkipLogAt > ON_DEMAND_SKIP_LOG_INTERVAL_MS) {
+                lastOnDemandSkipLogAt = now
+                Log.w(
+                    TAG,
+                    "on demand rebuild skipped: last attempt " +
+                        "${now - lastOnDemandRebuildAt}ms ago; dropping frames until it is allowed again",
+                )
+            }
+            return null
+        }
+        lastOnDemandRebuildAt = now
         // 新解码器要等 IDR 才能出画，重建成功后立刻让手机重发 SPS/PPS/IDR。
         return rebuildDecoder("on demand")
     }
+
+    @Volatile private var lastOnDemandRebuildAt = 0L
+    @Volatile private var lastOnDemandSkipLogAt = 0L
 
     /**
      * 重建解码器（所有重建路径的唯一入口，全程持有 decoderLock）。
@@ -864,6 +884,7 @@ class CarLifeController(
             } else {
                 videoDecoder?.release()
                 val decoder = CarLifeVideoDecoder()
+                decoder.onNeedsKeyframe = { why -> requestPhoneKeyframe(why) }
                 decoder.start(target, info.width, info.height)
                 if (!decoder.isRunning) {
                     Log.w(TAG, "video decoder rebuild failed ${info.width}x${info.height} ($reason)")
@@ -908,8 +929,37 @@ class CarLifeController(
     fun setDayNight(mode: Int) {
         Log.i(TAG, "setDayNight -> $mode")
         listener.onDiagnostic("theme mode -> $mode")
-        session.setThemeMode(mode)
+        // 主题帧最后落到 AOA/USB 的阻塞写（writeLock + 每片 1s 超时）。光感与系统深色模式回调
+        // 常常就在主线程上，直接在回调里发给手机，USB 管道一卡就把界面一起卡住 —— 表现是
+        // 「自动日夜一切换整机就卡死」。这里改到独立线程发，并且只保留最后一次值（合并抖动）。
+        pendingThemeMode = mode
+        runCatching {
+            themeSender().execute {
+                val target = pendingThemeMode
+                if (target != null) {
+                    pendingThemeMode = null
+                    runCatching { session.setThemeMode(target) }
+                        .onFailure { Log.w(TAG, "setThemeMode($target) failed: ${it.message}") }
+                }
+            }
+        }
     }
+
+    @Volatile private var themeExecutor: java.util.concurrent.ExecutorService = newThemeExecutor()
+
+    /**
+     * 取主题发送线程；stop() 之后重建控制器还要能用（不能留一个已 shutdown 的执行器）。
+     */
+    @Synchronized
+    private fun themeSender(): java.util.concurrent.ExecutorService {
+        if (themeExecutor.isShutdown) themeExecutor = newThemeExecutor()
+        return themeExecutor
+    }
+
+    private fun newThemeExecutor(): java.util.concurrent.ExecutorService =
+        java.util.concurrent.Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "CarLifeTheme") }
+
+    @Volatile private var pendingThemeMode: Int? = null
 
     /**
      * 把宿主 View 上的触摸事件按视频分辨率缩放后回传给手机（TOUCH 通道）。
@@ -982,7 +1032,9 @@ class CarLifeController(
             decoderHeight = info.height
         }
         if (videoDecoder == null) {
-            videoDecoder = CarLifeVideoDecoder()
+            videoDecoder = CarLifeVideoDecoder().also { decoder ->
+                decoder.onNeedsKeyframe = { why -> requestPhoneKeyframe(why) }
+            }
             created = true
         }
         val decoder = videoDecoder ?: return false
@@ -1012,6 +1064,14 @@ class CarLifeController(
      */
     private fun requestPhoneKeyframe(reason: String) {
         if (session.state != CarLifeSession.State.ESTABLISHED) return
+        // 一次请求带两条命令（复位 + 重新协商），解码器溢出也开始要关键帧之后必须有节流，
+        // 否则一条抖动的链路会被自己的控制命令淹掉。
+        val now = System.currentTimeMillis()
+        if (now - lastKeyframeRequestAt < KEYFRAME_REQUEST_MIN_INTERVAL_MS) {
+            Log.d(TAG, "keyframe request coalesced ($reason)")
+            return
+        }
+        lastKeyframeRequestAt = now
         Log.i(TAG, "request phone keyframe ($reason)")
         session.requestVideoEncoderReset()
         session.requestVideoEncoderInit()
@@ -1035,9 +1095,22 @@ class CarLifeController(
     @Volatile private var decoderRebuildCount = 0
     /** 上次重建解码器的时刻（限制重建频率）。 */
     @Volatile private var lastDecoderRebuildAt = 0L
+    /** 最近一次真正向手机发关键帧请求的时刻（节流用）。 */
+    @Volatile private var lastKeyframeRequestAt = 0L
 
     companion object {
         private const val TAG = "CarLifeController"
+
+        /**
+         * 「码流在跑、解码器没了」时的重建最小间隔。
+         *
+         * 这条路径由每一帧驱动，不设间隔就是一帧一次 MediaCodec 重建，媒体服务顶不住。
+         */
+        private const val DECODER_REBUILD_MIN_INTERVAL_MS = 1_500L
+        private const val ON_DEMAND_SKIP_LOG_INTERVAL_MS = 3_000L
+
+        /** 向手机要关键帧的最小间隔：一次请求两条命令，不能被帧率带着刷。 */
+        private const val KEYFRAME_REQUEST_MIN_INTERVAL_MS = 800L
 
         /** 媒体音频队列上限：48000Hz*2ch*2B ≈ 192KB/s，288KB 约 1.5s，足够吸收抖动。 */
         private const val MEDIA_AUDIO_QUEUE_BYTES = 288 * 1024

@@ -32,7 +32,18 @@ class CarLifeVideoDecoder(private val tag: String = "CarLifeVideo") {
      */
     @Volatile private var alive = false
     @Volatile private var surface: Surface? = null
+    /** 当前 codec 是按哪个尺寸建的：分辨率一变必须重建，否则新流按旧尺寸解，画面花/黑。 */
+    @Volatile private var configuredWidth = 0
+    @Volatile private var configuredHeight = 0
     private var pump: Thread? = null
+
+    /**
+     * 码流断了参考帧（队列溢出丢了中间帧）时通知上层去要 IDR。
+     *
+     * 队列满时丢最旧的一帧，后面的 P 帧全都参考着那一帧解 —— 不重新对齐 GOP 就会一直花屏。
+     */
+    @Volatile var onNeedsKeyframe: ((String) -> Unit)? = null
+    @Volatile private var lastKeyframeAskAt = 0L
 
     @Volatile private var frames = 0L
 
@@ -73,10 +84,23 @@ class CarLifeVideoDecoder(private val tag: String = "CarLifeVideo") {
     @Synchronized
     fun start(target: Surface, width: Int, height: Int) {
         surface = target
-        // 只有解码器和泵线程都活着才能复用；泵挂了必须重建 codec，否则喂给死泵。
+        val widthChanged = configuredWidth != 0 && configuredWidth != width.coerceAtLeast(2)
+        val heightChanged = configuredHeight != 0 && configuredHeight != height.coerceAtLeast(2)
+        // 只有解码器和泵线程都活着、且协商尺寸没变才能复用；泵挂了或分辨率变了必须重建。
         if (codec != null && running && alive) {
-            runCatching { codec?.setOutputSurface(target) }
-            return
+            if (widthChanged || heightChanged) {
+                // 分辨率变了还把新码流喂给旧尺寸的 codec：解出来的画面按旧尺寸裁剪，表现为花屏、
+                // 画面只刷新一部分。这里必须整建，而不是 setOutputSurface 复用。
+                Log.i(
+                    tag,
+                    "encoder size changed ${configuredWidth}x$configuredHeight -> $width" +
+                        "x$height, rebuilding decoder",
+                )
+                release()
+            } else {
+                runCatching { codec?.setOutputSurface(target) }
+                return
+            }
         }
         release()
         try {
@@ -95,6 +119,8 @@ class CarLifeVideoDecoder(private val tag: String = "CarLifeVideo") {
             c.configure(format, target, null, 0)
             c.start()
             codec = c
+            configuredWidth = width.coerceAtLeast(2)
+            configuredHeight = height.coerceAtLeast(2)
             running = true
             alive = true
             awaitingKeyframe = true
@@ -134,11 +160,30 @@ class CarLifeVideoDecoder(private val tag: String = "CarLifeVideo") {
         }
         val packet = Packet(data, ptsUs)
         if (!queue.offer(packet)) {
-            // 队列满：丢最旧的一帧再入队（保持低延迟，追最新画面）
-            queue.poll()
-            queue.offer(packet)
+            // 队列满说明解码跟不上。原来只丢最旧的一帧就继续解：后面的 P 帧都在参考被丢掉的那一帧，
+            // 解出来就是花屏，而且要一直花到下一个 IDR —— 这正是"偶现花屏"的来源。
+            // 现在丢掉整段积压、重新等 IDR，并让手机补一张关键帧，最多黑半秒，不会花。
+            queue.clear()
             droppedQueueFull++
+            // 这一帧如果本身就是 IDR，它就是新的对齐点，照常入队；否则丢掉它并等 IDR，
+            // 不能把断链之后的 P 帧再喂进去（那正是"花一帧"的来源）。
+            val isIdr = scanNals(data).hasIdr
+            awaitingKeyframe = !isIdr
+            if (isIdr) {
+                queue.offer(packet)
+            } else {
+                askForKeyframe("decode queue overflow (${MAX_QUEUE} frames)")
+            }
         }
+    }
+
+    /** 向手机要一张 IDR（节流：不要每个溢出帧都发命令）。 */
+    private fun askForKeyframe(reason: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastKeyframeAskAt < KEYFRAME_ASK_INTERVAL_MS) return
+        lastKeyframeAskAt = now
+        Log.w(tag, "keyframe requested: $reason")
+        runCatching { onNeedsKeyframe?.invoke(reason) }
     }
 
     /** Annex-B 里是否含 IDR（NAL type 5）。 */
@@ -303,5 +348,7 @@ class CarLifeVideoDecoder(private val tag: String = "CarLifeVideo") {
          */
         private const val MAX_QUEUE = 16
         private const val MAX_INPUT_SIZE = 2 * 1024 * 1024
+        /** 关键帧请求最小间隔：复位编码器对手机和链路都不便宜。 */
+        private const val KEYFRAME_ASK_INTERVAL_MS = 1000L
     }
 }
