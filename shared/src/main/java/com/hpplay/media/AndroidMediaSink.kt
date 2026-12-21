@@ -336,6 +336,7 @@ private class VideoDecoder(
     private var nextRenderNs = 0L
     private val frameIntervalNs = 1_000_000_000L / fps.coerceIn(15, 120)
     private var consecutiveInputStalls = 0
+    private var pacedSkips = 0
     private var lastStallLogNs = 0L
     @Volatile private var requestedSurface: Surface? = surface
     private var outputSurface: Surface? = surface
@@ -625,7 +626,14 @@ private class VideoDecoder(
             needsKeyFrame = true
             return
         }
-        if (syncGate?.accept(annexB) != true) {
+        // One malformed access unit must cost that picture, not the decoder: a parse failure here
+        // used to escape to the worker loop and rebuild the codec, which showed up as a freeze and
+        // a black frame in the middle of a navigation session.
+        val accepted = runCatching { syncGate?.accept(annexB) == true }.getOrElse { error ->
+            Log.w(TAG, "video access unit rejected (${error.message}); skipping it", error)
+            false
+        }
+        if (!accepted) {
             // RASL intentionally skipped after CRA does not mean sync was lost.
             if (syncGate?.waitingForRandomAccess == true) {
                 needsKeyFrame = true
@@ -658,17 +666,28 @@ private class VideoDecoder(
                     outputCount++
                     maxOutputAgeUs = maxOf(maxOutputAgeUs, System.nanoTime() / 1000 - info.presentationTimeUs)
                     if (render) {
-                        // Pace to the negotiated rate so the decoder cannot run ahead of the
-                        // display and pile up seconds of latency over a long session. A pipeline
-                        // that fell behind (stall, resume) resets to "render now" instead of
-                        // sprinting through a backlog.
+                        // Keep the picture near the live edge: the phone streams as fast as it
+                        // encodes, so a decoder that is more than a couple of frames ahead is
+                        // rendering a backlog. Those extra pictures are dropped rather than queued.
+                        //
+                        // The buffer is released for immediate rendering — never with
+                        // releaseOutputBuffer(index, someWallClockNanos), whose long overload is
+                        // read as presentation time and made frames latch late (stutter) or land
+                        // out of order (torn, garbled rows). Waiting is also useless here: sleeping
+                        // on an output buffer stalls the decoder's queue, and a stalled queue stops
+                        // accepting input, which is what turned a bursty stream into freezes.
                         val now = System.nanoTime()
                         if (nextRenderNs == 0L || nextRenderNs < now - 4 * frameIntervalNs) {
                             nextRenderNs = now
                         }
-                        val scheduled = if (nextRenderNs < now) now else nextRenderNs
-                        codec.releaseOutputBuffer(index, scheduled)
-                        nextRenderNs = scheduled + frameIntervalNs
+                        val aheadNs = nextRenderNs - now
+                        if (aheadNs > 2 * frameIntervalNs) {
+                            codec.releaseOutputBuffer(index, false)
+                            pacedSkips++
+                        } else {
+                            codec.releaseOutputBuffer(index, true)
+                            nextRenderNs = maxOf(nextRenderNs, now) + frameIntervalNs
+                        }
                     } else {
                         codec.releaseOutputBuffer(index, false)
                     }
@@ -689,14 +708,16 @@ private class VideoDecoder(
         if (inputCount + outputCount + inputRetries + syncSkips > 0) {
             val seconds = (now - statsStartNs) / 1e9
             Log.i(TAG, "video stats inputFps=${inputCount / seconds} decodedFps=${outputCount / seconds} " +
-                "inputRetries=$inputRetries syncSkips=$syncSkips queued=${queue.size} " +
-                "maxOutputAgeMs=${maxOutputAgeUs / 1000} waitingForSync=${syncGate?.waitingForRandomAccess}")
+                "inputRetries=$inputRetries syncSkips=$syncSkips pacedSkips=$pacedSkips " +
+                "queued=${queue.size} maxOutputAgeMs=${maxOutputAgeUs / 1000} " +
+                "waitingForSync=${syncGate?.waitingForRandomAccess}")
         }
         statsStartNs = now
         inputCount = 0
         outputCount = 0
         inputRetries = 0
         syncSkips = 0
+        pacedSkips = 0
         maxOutputAgeUs = 0
     }
 

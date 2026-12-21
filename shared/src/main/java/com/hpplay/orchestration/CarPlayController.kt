@@ -29,6 +29,7 @@ import com.hpplay.airplay.AirPlayMediaHandler
 import com.hpplay.airplay.AirPlaySession
 import com.hpplay.airplay.AirPlaySessionListener
 import com.hpplay.airplay.PairingStore
+import com.hpplay.airplay.mainScreenKeyFrameCommand
 import com.hpplay.iap2.message.Iap2HidMessages
 import com.hpplay.iap2.message.Iap2MediaRemoteCommand
 import com.hpplay.iap2.message.Iap2NowPlayingAccumulator
@@ -327,6 +328,25 @@ class CarPlayController(
     /** Sends a video in car playback message back to the iPhone on its remote control session. */
     fun sendVideoMessage(streamId: Long, message: Map<String, Any?>): Boolean =
         activeSession?.sendRemoteControlMessage(streamId, message) ?: false
+
+    /**
+     * Asks the iPhone for a fresh random-access picture on the main screen.
+     *
+     * Used when the car screen has just became visible again (the phone asked us to show its UI, the
+     * user came back to the host). Without it the decoder keeps waiting for a key frame the phone
+     * only sends on its own schedule, which reads as "the map is there but the navigation is dead".
+     * Throttled: a burst of requests is a burst of control messages.
+     */
+    fun requestMainScreenKeyFrame(reason: String): Boolean {
+        val session = activeSession ?: return false
+        val now = System.nanoTime()
+        if (now - lastKeyFrameRequestNs < KEY_FRAME_REQUEST_MIN_INTERVAL_NS) return false
+        lastKeyFrameRequestNs = now
+        debugLog("forceKeyFrame requested: $reason")
+        return runCatching { session.sendCommand(mainScreenKeyFrameCommand()) }.getOrDefault(false)
+    }
+
+    @Volatile private var lastKeyFrameRequestNs = 0L
 
     fun attachUi(
         listener: AirPlaySessionListener,
@@ -2377,6 +2397,7 @@ class CarPlayController(
     }
 
     companion object {
+        private const val KEY_FRAME_REQUEST_MIN_INTERVAL_NS = 500_000_000L
         private const val NOW_PLAYING_UPDATE = 0x5001
         private const val MEDIA_REMOTE_SEND_TIMEOUT_MILLIS = 2_000L
         /**

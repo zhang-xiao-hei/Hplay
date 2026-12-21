@@ -9,6 +9,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.math.BigInteger
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /** Rendering seam for the decrypted CarPlay media streams. */
 interface MediaSink {
@@ -63,6 +64,7 @@ class CarPlayMediaEngine(
     @Volatile private var iapTunnelHandler: ((BlockingDuplexByteStream) -> Boolean)? = null
     private val videoSettingsChannels = ConcurrentHashMap<AirPlaySession, VideoSettingsChannel>()
     @Volatile private var nextRemoteControlStreamId = FIRST_REMOTE_CONTROL_STREAM_ID
+    private val lastKeyFrameRequestNs = AtomicLong(0L)
 
     override fun setIapTunnelHandler(handler: ((BlockingDuplexByteStream) -> Boolean)?) {
         iapTunnelHandler = handler
@@ -87,8 +89,19 @@ class CarPlayMediaEngine(
                 override fun onFrame(naluBytes: ByteArray) = sink.onVideoFrame(type, naluBytes)
                 override fun onCorruptMessage(reason: String) {
                     // A dropped frame/config is recoverable: ask for a key frame instead of ending
-                    // the session the way a closed socket does.
+                    // the session the way a closed socket does. The request is throttled — a burst
+                    // of damaged frames used to send one control command per frame, and the phone's
+                    // own UI (a navigation map above all) stalled while it chewed through them.
                     Log.w(TAG, "screen message dropped type=$type reason=$reason; requesting a key frame")
+                    val now = System.nanoTime()
+                    if (now - lastKeyFrameRequestNs.get() < KEY_FRAME_REQUEST_MIN_INTERVAL_NS) return
+                    if (!lastKeyFrameRequestNs.compareAndSet(
+                            lastKeyFrameRequestNs.get(),
+                            now,
+                        )
+                    ) {
+                        return
+                    }
                     try {
                         session.sendCommand(mainScreenKeyFrameCommand())
                     } catch (error: Throwable) {
@@ -470,6 +483,8 @@ class CarPlayMediaEngine(
         const val DATASTREAM_OUTPUT_KEY = "DataStream-Output-Encryption-Key"
         const val DATASTREAM_INPUT_KEY = "DataStream-Input-Encryption-Key"
         const val IAP_DATASTREAM_UUID = "E9459FD0-BCAD-4C45-820F-1E72447EF2F2"
+        /** At most one key-frame request per this interval, however many frames are dropped. */
+        const val KEY_FRAME_REQUEST_MIN_INTERVAL_NS = 500_000_000L
         const val VIDEO_SETTINGS_STREAM_ID = 2L
         const val FIRST_REMOTE_CONTROL_STREAM_ID = 3L
     }

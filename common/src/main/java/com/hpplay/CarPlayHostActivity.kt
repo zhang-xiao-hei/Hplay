@@ -538,6 +538,21 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
     private var uiLanguage = UiLanguage.SYSTEM
     /** Resolved palette for the current [uiTheme] and system day/night state. */
     private var palette: SettingsPalette = SettingsPalette.of(false)
+    /**
+     * True once the system itself told us the day/night state changed (`uiMode`).
+     *
+     * After that the desktop's `display.nightMode` reading is only a fallback: the two sources
+     * disagree on some units, and letting the poller "correct" a system-driven change flip-flops
+     * the palette (and rebuilt the whole band) every single poll.
+     */
+    private var systemNightKnown = false
+    /** Last provider value seen, so one flip needs two agreeing reads before it is adopted. */
+    private var pendingProviderNight: Boolean? = null
+    private val themeProbeInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val nightPushMode = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    private val nightModeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "night-mode").apply { isDaemon = true }
+    }
     private var settingsCategoryIndex = 0
     private var activeAirPlaySession: AirPlaySession? = null
     private val activeScreenStreamTypes = mutableSetOf<Int>()
@@ -1026,6 +1041,9 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         val nextDarkMode = resolveDarkMode(uiTheme, newConfig.uiMode)
         val themeChanged = nextDarkMode != darkMode
         if (themeChanged) {
+            // The system reported the change itself; from here on it wins over the provider.
+            systemNightKnown = true
+            pendingProviderNight = null
             darkMode = nextDarkMode
             palette = SettingsPalette.of(darkMode)
         }
@@ -1111,6 +1129,8 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
 
     override fun onDestroy() {
         CarPlayVideo.detach()
+        window.decorView.removeCallbacks(themePoller)
+        runCatching { nightModeExecutor.shutdownNow() }
         videoOverlay?.release()
         videoOverlay = null
         stopMicrophoneGainTest()
@@ -4328,45 +4348,103 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
     private fun setDarkMode(dark: Boolean, push: Boolean) {
         // The rail reads `palette`, not `darkMode`, so both must move together or the band keeps the
         // old surface colour while the settings menu switches.
-        if (darkMode != dark || palette.dark != dark) {
+        val changed = darkMode != dark || palette.dark != dark
+        if (changed) {
             darkMode = dark
             palette = SettingsPalette.of(dark)
             rebuildSettingsMenuForTheme()
+            applyStatusRail()
         }
-        applyStatusRail()
         if (!push) return
-        Thread {
-            com.hpplay.lingfans.LingFansClient.execute(
-                this,
-                "display.nightMode.set",
-                "{\"mode\":\"${if (dark) "night" else "day"}\"}",
-            )
-        }.start()
+        pushNightModeToHeadUnit(dark)
+    }
+
+    /**
+     * Tells the desktop which palette to use.
+     *
+     * One shared worker and one in-flight request: a dusk/dawn sweep used to start a fresh thread per
+     * flip, each one blocking in `readData`/`executeControl` with no timeout. When the provider was
+     * slow those threads piled up and the whole unit crawled.
+     */
+    private fun pushNightModeToHeadUnit(dark: Boolean) {
+        val mode = if (dark) "night" else "day"
+        if (!nightPushMode.compareAndSet(null, mode)) {
+            // A push is already running: remember the newest value and let it re-run once.
+            nightPushMode.set(mode)
+            return
+        }
+        nightModeExecutor.execute {
+            while (true) {
+                val target = nightPushMode.getAndSet(null) ?: break
+                runCatching {
+                    com.hpplay.lingfans.LingFansClient.execute(
+                        this,
+                        "display.nightMode.set",
+                        "{\"mode\":\"$target\"}",
+                    )
+                }.onFailure {
+                    appendSessionLog("night mode push to the desktop failed: ${it.message}")
+                }
+            }
+        }
     }
 
     /** Keeps FOLLOW honest: the provider can be late at launch and night mode changes at dusk. */
     private val themePoller = object : Runnable {
         override fun run() {
             if (themeMode == com.hpplay.rail.ThemeMode.FOLLOW) refreshThemeFromHeadUnit()
-            window.decorView.postDelayed(this, 10_000)
+            window.decorView.postDelayed(this, THEME_POLL_MILLIS)
         }
     }
 
     private fun refreshThemeFromHeadUnit(attempt: Int = 0) {
-        Thread {
-            val item = com.hpplay.lingfans.LingFansClient
-                .read(applicationContext, listOf("display.nightMode"))["display.nightMode"]
+        if (!themeProbeInFlight.compareAndSet(false, true)) return
+        nightModeExecutor.execute {
+            val item = runCatching {
+                com.hpplay.lingfans.LingFansClient
+                    .read(applicationContext, listOf("display.nightMode"))["display.nightMode"]
+            }.getOrNull()
+            themeProbeInFlight.set(false)
             if (item?.status != "ok") {
                 // The provider is often not ready right after a launch/resume; retry briefly.
                 if (attempt < 6) {
                     window.decorView.postDelayed({ refreshThemeFromHeadUnit(attempt + 1) }, 2000)
                 }
-                return@Thread
+                return@execute
             }
             val night = item.value == true || item.value?.toString() == "true"
-            runOnUiThread { if (darkMode != night) setDarkMode(night, push = false) }
-        }.start()
+            runOnUiThread { adoptHeadUnitNight(night) }
+        }
     }
+
+    /**
+     * Applies a provider-reported day/night state without letting it fight the system.
+     *
+     * Once `uiMode` has reported a change, that is the truth for this session and the provider only
+     * fills in when it never does. Until then a flip is adopted only after two consecutive reads
+     * agree, so a provider that alternates (or answers late) cannot rebuild the UI in a loop.
+     */
+    private fun adoptHeadUnitNight(night: Boolean) {
+        if (systemNightKnown) {
+            if (darkMode != night && !providerNightIgnoredLogged) {
+                providerNightIgnoredLogged = true
+                appendLog("Head unit night=${if (night) "night" else "day"} ignored: system uiMode drives the theme")
+            }
+            return
+        }
+        if (darkMode == night) {
+            pendingProviderNight = null
+            return
+        }
+        if (pendingProviderNight != night) {
+            pendingProviderNight = night
+            return
+        }
+        pendingProviderNight = null
+        setDarkMode(night, push = false)
+    }
+
+    private var providerNightIgnoredLogged = false
 
     private fun buildBandStrategyRow(rows: SettingsRows): View {
         val strategy = com.hpplay.rail.StatusRailSettings.loadStrategy(this)
@@ -6639,7 +6717,13 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
             return
         }
 
-        statusRailView?.let { old -> (old.parent as? ViewGroup)?.removeView(old) }
+        // Stop the outgoing band before it leaves the tree: its 1 s poll loop is a worker thread
+        // plus a blocking provider read, and a stale one left running is what made the unit crawl
+        // after a few day/night switches.
+        statusRailView?.let { old ->
+            old.stop()
+            (old.parent as? ViewGroup)?.removeView(old)
+        }
         statusRailView = null
 
         val edge = com.hpplay.rail.StatusRailSettings.loadEdge(this)
@@ -6847,6 +6931,22 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
                 }
             }
 
+            /**
+             * The iPhone asked the car to show its own UI (`requestUI`), which is how an app — a
+             * navigation app above all — hands its screen over to the car display. Ignoring it left
+             * the phone rendering a map nobody could see, which is exactly the "navigation dies when
+             * it moves to the car" report. Bring the host back to the front and pull a fresh key
+             * frame so the handed-over UI paints immediately instead of on the next GOP.
+             */
+            override fun onHostUiRequested(session: AirPlaySession) {
+                runOnUiThread {
+                    if (activeAirPlaySession !== session) return@runOnUiThread
+                    appendLog("iPhone requested its UI on the car screen; showing the host")
+                    bringHostToFront()
+                    controller?.requestMainScreenKeyFrame("phone requested its UI")
+                }
+            }
+
             override fun onDebugLog(message: String) {
                 val now = System.currentTimeMillis()
                 appendFileLog(message, now)
@@ -7017,11 +7117,14 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
     private fun applyUiTheme(theme: UiTheme) {
         val nextDark = resolveDarkMode(theme, resources.configuration.uiMode)
         val changed = theme != uiTheme || nextDark != darkMode
+        val darkChanged = nextDark != darkMode
         uiTheme = theme
+        if (theme == UiTheme.AUTO) systemNightKnown = true
         if (!changed) return
         darkMode = nextDark
         palette = SettingsPalette.of(darkMode)
         rebuildSettingsMenuForTheme()
+        if (darkChanged) applyStatusRail()
         syncAirPlayDarkMode()
     }
 
@@ -7047,6 +7150,26 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
         root.addView(rebuilt, index, params)
         settingsMenu = rebuilt
         settingsCategorySelector?.invoke(settingsCategoryIndex)
+    }
+
+    /**
+     * Puts the host window back in front without disturbing the session.
+     *
+     * `REORDER_TO_FRONT` reuses the existing task, so the controller, the video surface and the
+     * audio route survive; a plain `startActivity` would risk a second instance and a re-handshake.
+     */
+    private fun bringHostToFront() {
+        if (hasWindowFocus()) return
+        runCatching {
+            startActivity(
+                Intent(this, CarPlayHostActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                    )
+                },
+            )
+        }.onFailure { appendLog("Could not bring the host forward: ${it.message}") }
     }
 
     private fun audioCaptureDirectory(): File? {
@@ -7856,6 +7979,9 @@ class CarPlayHostActivity : ComponentActivity(), VideoHost {
     }
 
     private companion object {
+        /** Day/night polling cadence; a dusk change may lag this much, never more. */
+        private const val THEME_POLL_MILLIS = 15_000L
+
         /** 1080p 档位：满缩放。 */
         private const val TEN_PERCENT_1080P = 10
 

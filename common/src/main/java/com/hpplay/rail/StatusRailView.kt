@@ -85,6 +85,7 @@ class StatusRailView(
     private val horizontal = StatusRailSettings.isHorizontal(edge)
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "status-band").apply { isDaemon = true } }
+    @Volatile private var released = false
 
     private val components = StatusRailSettings.loadComponents(context)
     private val order = StatusRailSettings.loadOrder(context)
@@ -1090,7 +1091,7 @@ class StatusRailView(
     // ------------------------------------------------------------------ data
 
     fun start() {
-        if (running) return
+        if (running || released) return
         running = true
         if (cachedReadings.isNotEmpty()) {
             runCatching { applyReadings(cachedReadings, cachedSentry) }
@@ -1103,8 +1104,26 @@ class StatusRailView(
         main.removeCallbacks(poll)
     }
 
+    /**
+     * Stops polling for good. The host now rebuilds the band whenever the surface colours change
+     * (day/night), so a removed instance must not keep its 1 s loop alive: the loop is a worker
+     * thread plus a blocking `readData` call into the vehicle provider, and a pile of those left
+     * behind is exactly what makes the head unit stall after a few dusk/dawn switches.
+     */
+    private fun release() {
+        if (released) return
+        released = true
+        stop()
+        runCatching { worker.shutdownNow() }
+    }
+
+    override fun onDetachedFromWindow() {
+        release()
+        super.onDetachedFromWindow()
+    }
+
     private fun refresh() {
-        if (refreshing || !running) return
+        if (refreshing || !running || released) return
         refreshing = true
         val appContext = context.applicationContext
         worker.execute {
